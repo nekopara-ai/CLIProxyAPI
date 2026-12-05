@@ -231,6 +231,8 @@ const redactedHeaderValue = "[REDACTED]"
 func MaskSensitiveHeaderValue(key, value string) string {
 	lowerKey := strings.ToLower(strings.TrimSpace(key))
 	switch {
+	case lowerKey == "copilot-session-token":
+		return "[REDACTED]"
 	case strings.Contains(lowerKey, "authorization"):
 		return MaskAuthorizationHeader(value)
 	case lowerKey == "cookie" || lowerKey == "set-cookie" || lowerKey == "x-codex-turn-state":

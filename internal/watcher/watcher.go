@@ -4,6 +4,7 @@ package watcher
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -33,23 +34,28 @@ type authDirProvider interface {
 
 // Watcher manages file watching for configuration and authentication files
 type Watcher struct {
-	configPath        string
-	authDir           string
-	watchMu           sync.Mutex
-	started           bool
-	watchedAuthDir    string
-	config            *config.Config
-	clientsMutex      sync.RWMutex
-	authRescanMu      sync.Mutex
-	configReloadMu    sync.Mutex
-	configReloadTimer *time.Timer
-	configApplyMu     sync.Mutex // Serializes config file reloads so they apply in file order.
-	serverUpdateMu    sync.Mutex
-	serverUpdateTimer *time.Timer
-	serverUpdateLast  time.Time
-	serverUpdatePend  bool
-	stopped           atomic.Bool
-	reloadCallback    func(*config.Config)
+	configPath             string
+	authDir                string
+	watchMu                sync.Mutex
+	started                bool
+	watchedConfigFile      string
+	watchedConfigTarget    string
+	watchedConfigIsSymlink bool
+	watchedConfigInfo      os.FileInfo
+	watchedConfigDir       string
+	watchedAuthDir         string
+	config                 *config.Config
+	clientsMutex           sync.RWMutex
+	authRescanMu           sync.Mutex
+	configReloadMu         sync.Mutex
+	configReloadTimer      *time.Timer
+	configApplyMu          sync.Mutex // Serializes config file reloads so they apply in file order.
+	serverUpdateMu         sync.Mutex
+	serverUpdateTimer      *time.Timer
+	serverUpdateLast       time.Time
+	serverUpdatePend       bool
+	stopped                atomic.Bool
+	reloadCallback         func(*config.Config)
 	// oauthModelAliasReloadCallback handles alias-only config changes without
 	// rebuilding the client/auth runtime. It is optional so callers that only
 	// provide the legacy callback retain the full reload behavior.
