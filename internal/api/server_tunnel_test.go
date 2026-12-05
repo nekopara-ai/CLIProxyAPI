@@ -151,8 +151,18 @@ func TestServerWebsocketTunnel_EndToEndAndTenantIsolation(t *testing.T) {
 
 	cliA := dialServerTunnel(t, httpSrv.URL, "tenant-a", wstunnel.RoleClient, "cli-a1", "Client A1")
 	initList := readServerTunnelJSON(t, cliA)
-	if initList.Get("type").String() != wstunnel.ControlTypeServerList ||
-		initList.Get("servers.#").Int() != 1 ||
+	if initList.Get("type").String() != wstunnel.ControlTypeServerList {
+		t.Fatalf("unexpected initial frame: %s", initList.Raw)
+	}
+	if initList.Get("servers.#").Int() == 0 {
+		// Dial returns on HTTP 101 before ServeHTTP finishes commitPeer; wait for srv-a1's server_online.
+		onlineA1 := readServerTunnelJSON(t, cliA)
+		if onlineA1.Get("type").String() != wstunnel.ControlTypeServerOnline ||
+			onlineA1.Get("server.uuid").String() != "srv-a1" ||
+			onlineA1.Get("server.type").String() != "cpa-desktop" {
+			t.Fatalf("unexpected srv-a1 online event after empty server_list: %s", onlineA1.Raw)
+		}
+	} else if initList.Get("servers.#").Int() != 1 ||
 		initList.Get("servers.0.uuid").String() != "srv-a1" ||
 		initList.Get("servers.0.type").String() != "cpa-desktop" {
 		t.Fatalf("unexpected initial server_list: %s", initList.Raw)
