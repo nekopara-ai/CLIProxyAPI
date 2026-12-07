@@ -41,7 +41,7 @@ func NewProxyAwareHTTPClient(ctx context.Context, cfg *config.Config, auth *clip
 	}
 
 	// Priority: request override, then auth.ProxyURL, then cfg.ProxyURL.
-	proxyURL := effectiveProxyURL(ctx, cfg, auth)
+	proxyURL := strings.TrimSpace(effectiveProxyURL(ctx, cfg, auth))
 
 	// Priority 1 & 2: Explicit proxy URL takes precedence over context RoundTripper.
 	if proxyURL != "" {
@@ -49,8 +49,13 @@ func NewProxyAwareHTTPClient(ctx context.Context, cfg *config.Config, auth *clip
 			httpClient.Transport = transport
 			return httpClient
 		}
-		// If proxy setup failed, log and fall through to context RoundTripper
-		log.Debugf("failed to setup proxy from URL: %s, falling back to context transport", proxyutil.Redact(proxyURL))
+		errProxy := fmt.Errorf("invalid proxy %q: failed to build proxy transport", proxyutil.Redact(proxyURL))
+		if _, _, errBuild := proxyutil.BuildHTTPTransport(proxyURL); errBuild != nil {
+			errProxy = fmt.Errorf("invalid proxy %q: %w", proxyutil.Redact(proxyURL), errBuild)
+		}
+		log.Errorf("failed to setup proxy from URL %q: %v", proxyutil.Redact(proxyURL), errProxy)
+		httpClient.Transport = proxyutil.NewFailingRoundTripper(errProxy)
+		return httpClient
 	}
 
 	// Priority 3: Use RoundTripper from context (typically from RoundTripperFor)
@@ -419,14 +424,32 @@ func proxyPoolScope(auth *cliproxyauth.Auth) string {
 	return proxyPoolAnonymousScope
 }
 
+var (
+	proxyPoolRefreshTokenKeys   = []string{"refresh_token", "refreshToken"}
+	proxyPoolAccessTokenKeys    = []string{"access_token", "accessToken"}
+	proxyPoolNestedTokenMapKeys = []string{"token", "Token", "siwc"}
+)
+
+// AuthMetadataRefreshToken returns the first non-empty refresh token found in
+// top-level snake_case/camelCase keys or supported nested token maps.
+func AuthMetadataRefreshToken(metadata map[string]any) string {
+	return authMetadataTokenSecret(metadata, proxyPoolRefreshTokenKeys...)
+}
+
+// AuthMetadataAccessToken returns the first non-empty access token found in
+// top-level snake_case/camelCase keys or supported nested token maps.
+func AuthMetadataAccessToken(metadata map[string]any) string {
+	return authMetadataTokenSecret(metadata, proxyPoolAccessTokenKeys...)
+}
+
 func proxyPoolCredentialSecretScope(auth *cliproxyauth.Auth) string {
 	if auth == nil {
 		return ""
 	}
-	if refresh := authMetadataString(auth.Metadata, "refresh_token"); refresh != "" {
+	if refresh := AuthMetadataRefreshToken(auth.Metadata); refresh != "" {
 		return proxyPoolSecretScope("refresh:", refresh)
 	}
-	if access := authMetadataString(auth.Metadata, "access_token"); access != "" {
+	if access := AuthMetadataAccessToken(auth.Metadata); access != "" {
 		return proxyPoolSecretScope("token:", access)
 	}
 	if auth.Attributes != nil {
@@ -444,6 +467,43 @@ func proxyPoolSecretScope(prefix, secret string) string {
 	return prefix + hex.EncodeToString(digest[:8])
 }
 
+func authMetadataTokenSecret(metadata map[string]any, keys ...string) string {
+	if len(metadata) == 0 {
+		return ""
+	}
+	if value := authMetadataFirstString(metadata, keys...); value != "" {
+		return value
+	}
+	for _, nestedKey := range proxyPoolNestedTokenMapKeys {
+		rawNested, ok := metadata[nestedKey]
+		if !ok || rawNested == nil {
+			continue
+		}
+		switch nested := rawNested.(type) {
+		case map[string]any:
+			if value := authMetadataFirstString(nested, keys...); value != "" {
+				return value
+			}
+		case map[string]string:
+			for _, key := range keys {
+				if value := strings.TrimSpace(nested[key]); value != "" {
+					return value
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func authMetadataFirstString(metadata map[string]any, keys ...string) string {
+	for _, key := range keys {
+		if value := authMetadataString(metadata, key); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
 func authMetadataString(metadata map[string]any, key string) string {
 	if metadata == nil {
 		return ""
@@ -452,8 +512,14 @@ func authMetadataString(metadata map[string]any, key string) string {
 	if !ok {
 		return ""
 	}
-	text, _ := value.(string)
-	return strings.TrimSpace(text)
+	switch typed := value.(type) {
+	case string:
+		return strings.TrimSpace(typed)
+	case []byte:
+		return strings.TrimSpace(string(typed))
+	default:
+		return ""
+	}
 }
 
 // unpooledTransport constructs a one-off transport for an opted-in credential that
@@ -540,12 +606,26 @@ func NewDevinHTTPClient(ctx context.Context, cfg *config.Config, auth *cliproxya
 		}
 	}
 
-	proxyURL := effectiveProxyURL(ctx, cfg, auth)
+	proxyURL := strings.TrimSpace(effectiveProxyURL(ctx, cfg, auth))
+	if proxyURL != "" {
+		if _, errParse := proxyutil.Parse(proxyURL); errParse != nil {
+			errProxy := fmt.Errorf("devin: invalid proxy %q: %w", proxyutil.Redact(proxyURL), errParse)
+			log.Errorf("%v", errProxy)
+			return &http.Client{
+				Transport: proxyutil.NewFailingRoundTripper(errProxy),
+				Timeout:   timeout,
+			}
+		}
+	}
 
 	tr, err := devinTransportCache.Get(proxyURL, func() (*http.Transport, error) {
 		var base *http.Transport
 		if proxyURL != "" {
-			base = buildProxyTransport(proxyURL)
+			var errBuild error
+			base, _, errBuild = proxyutil.BuildHTTPTransport(proxyURL)
+			if errBuild != nil {
+				return nil, fmt.Errorf("devin: invalid proxy %q: %w", proxyutil.Redact(proxyURL), errBuild)
+			}
 		}
 		if base == nil {
 			if dt, ok := http.DefaultTransport.(*http.Transport); ok {
@@ -557,7 +637,14 @@ func NewDevinHTTPClient(ctx context.Context, cfg *config.Config, auth *cliproxya
 		base.DisableCompression = true
 		return base, nil
 	})
-	if err != nil || tr == nil {
+	if err != nil {
+		log.Errorf("%v", err)
+		return &http.Client{
+			Transport: proxyutil.NewFailingRoundTripper(err),
+			Timeout:   timeout,
+		}
+	}
+	if tr == nil {
 		tr = &http.Transport{DisableCompression: true}
 	}
 

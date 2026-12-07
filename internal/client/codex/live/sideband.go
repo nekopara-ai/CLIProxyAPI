@@ -3,6 +3,7 @@ package live
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -714,7 +715,10 @@ func newSidebandDialer(proxyURL string) *websocket.Dialer {
 
 	setting, errParse := proxyutil.Parse(proxyURL)
 	if errParse != nil {
-		log.Errorf("codex live sideband: %v", errParse)
+		errProxy := fmt.Errorf("codex live sideband: invalid proxy %q: %w", proxyutil.Redact(proxyURL), errParse)
+		log.Errorf("%v", errProxy)
+		dialer.Proxy = nil
+		dialer.NetDialContext = proxyutil.NewFailingDialer(errProxy).DialContext
 		return dialer
 	}
 	switch setting.Mode {
@@ -736,7 +740,10 @@ func newSidebandDialer(proxyURL string) *websocket.Dialer {
 		}
 		socksDialer, errSOCKS5 := xproxy.SOCKS5("tcp", setting.URL.Host, proxyAuth, xproxy.Direct)
 		if errSOCKS5 != nil {
-			log.Errorf("codex live sideband: create SOCKS5 dialer failed: %v", errSOCKS5)
+			errProxy := fmt.Errorf("codex live sideband: create SOCKS5 dialer for %q failed: %w", proxyutil.Redact(proxyURL), errSOCKS5)
+			log.Errorf("%v", errProxy)
+			dialer.Proxy = nil
+			dialer.NetDialContext = proxyutil.NewFailingDialer(errProxy).DialContext
 			return dialer
 		}
 		dialer.Proxy = nil
@@ -750,7 +757,10 @@ func newSidebandDialer(proxyURL string) *websocket.Dialer {
 	case "http", "https":
 		dialer.Proxy = http.ProxyURL(setting.URL)
 	default:
-		log.Errorf("codex live sideband: unsupported proxy scheme: %s", setting.URL.Scheme)
+		errProxy := fmt.Errorf("codex live sideband: unsupported proxy scheme: %s", setting.URL.Scheme)
+		log.Errorf("%v", errProxy)
+		dialer.Proxy = nil
+		dialer.NetDialContext = proxyutil.NewFailingDialer(errProxy).DialContext
 	}
 	return dialer
 }

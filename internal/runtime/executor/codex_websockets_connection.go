@@ -275,7 +275,10 @@ func newProxyAwareWebsocketDialer(ctx context.Context, cfg *config.Config, auth 
 
 	setting, errParse := proxyutil.Parse(proxyURL)
 	if errParse != nil {
-		log.Errorf("codex websockets executor: %v", errParse)
+		errProxy := fmt.Errorf("codex websockets executor: invalid proxy %q: %w", proxyutil.Redact(proxyURL), errParse)
+		log.Errorf("%v", errProxy)
+		dialer.Proxy = nil
+		dialer.NetDialContext = proxyutil.NewFailingDialer(errProxy).DialContext
 		return dialer
 	}
 
@@ -298,7 +301,10 @@ func newProxyAwareWebsocketDialer(ctx context.Context, cfg *config.Config, auth 
 		}
 		socksDialer, errSOCKS5 := proxy.SOCKS5("tcp", setting.URL.Host, proxyAuth, proxy.Direct)
 		if errSOCKS5 != nil {
-			log.Errorf("codex websockets executor: create SOCKS5 dialer failed: %v", errSOCKS5)
+			errProxy := fmt.Errorf("codex websockets executor: create SOCKS5 dialer for %q failed: %w", proxyutil.Redact(proxyURL), errSOCKS5)
+			log.Errorf("%v", errProxy)
+			dialer.Proxy = nil
+			dialer.NetDialContext = proxyutil.NewFailingDialer(errProxy).DialContext
 			return dialer
 		}
 		dialer.Proxy = nil
@@ -308,7 +314,10 @@ func newProxyAwareWebsocketDialer(ctx context.Context, cfg *config.Config, auth 
 	case "http", "https":
 		dialer.Proxy = http.ProxyURL(setting.URL)
 	default:
-		log.Errorf("codex websockets executor: unsupported proxy scheme: %s", setting.URL.Scheme)
+		errProxy := fmt.Errorf("codex websockets executor: unsupported proxy scheme: %s", setting.URL.Scheme)
+		log.Errorf("%v", errProxy)
+		dialer.Proxy = nil
+		dialer.NetDialContext = proxyutil.NewFailingDialer(errProxy).DialContext
 	}
 
 	return dialer

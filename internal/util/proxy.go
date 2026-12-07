@@ -4,6 +4,7 @@
 package util
 
 import (
+	"fmt"
 	"net/http"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
@@ -21,7 +22,10 @@ func SetProxy(cfg *config.SDKConfig, httpClient *http.Client) *http.Client {
 
 	transport, _, errBuild := proxyutil.BuildHTTPTransport(cfg.ProxyURL)
 	if errBuild != nil {
-		log.Errorf("%v", errBuild)
+		errProxy := fmt.Errorf("invalid proxy %q: %w", proxyutil.Redact(cfg.ProxyURL), errBuild)
+		log.Errorf("%v", errProxy)
+		httpClient.Transport = proxyutil.NewFailingRoundTripper(errProxy)
+		return httpClient
 	}
 	if transport != nil {
 		httpClient.Transport = transport

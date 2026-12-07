@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -659,6 +660,31 @@ func TestAntigravityProxiedHTTP11TransportRejectsInvalidProxy(t *testing.T) {
 	}
 }
 
+func TestNewAntigravityHTTPClientInvalidProxyFailsClosed(t *testing.T) {
+	var targetHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	auth := antigravityAuthWithIDAndProxy("invalid-proxy-client", "ftp://secret-user:secret-pass@127.0.0.1:21")
+	client := newAntigravityHTTPClient(context.Background(), &config.Config{}, auth, 0)
+	resp, errGet := client.Get(srv.URL)
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	if errGet == nil {
+		t.Fatal("Get() error = nil, want fail-closed error for invalid proxy")
+	}
+	if strings.Contains(errGet.Error(), "secret-user") || strings.Contains(errGet.Error(), "secret-pass") {
+		t.Fatalf("error leaked proxy credentials: %v", errGet)
+	}
+	if targetHits.Load() != 0 {
+		t.Fatalf("target server received %d direct hits, want 0", targetHits.Load())
+	}
+}
+
 func TestAntigravityTransportMatchesNativeTLSProfile(t *testing.T) {
 	var clientHelloProtos []string
 	var requestProto string
@@ -1219,5 +1245,56 @@ func TestAntigravityTransportScopeRecognizesCredentialAliases(t *testing.T) {
 	}
 	if a, b := scope(map[string]any{"access_token": "access-a"}), scope(map[string]any{"accessToken": "access-a"}); a != b {
 		t.Fatal("equivalent access token metadata did not share a transport scope")
+	}
+	if flat, nested := scope(map[string]any{"refresh_token": "refresh-a"}), scope(map[string]any{"token": map[string]any{"refreshToken": "refresh-a"}}); flat != nested {
+		t.Fatalf("nested token.refreshToken scope %q != flat refresh_token scope %q", nested, flat)
+	}
+	if flat, nested := scope(map[string]any{"access_token": "access-a"}), scope(map[string]any{"token": map[string]string{"accessToken": "access-a"}}); flat != nested {
+		t.Fatalf("nested token.accessToken scope %q != flat access_token scope %q", nested, flat)
+	}
+}
+
+func TestNewAntigravityHTTPClient_IsolatesNestedTokenCredentials(t *testing.T) {
+	cfg := &config.Config{}
+	authA := &cliproxyauth.Auth{
+		ProxyURL: "http://127.0.0.1:8080",
+		Metadata: map[string]any{"token": map[string]any{"refreshToken": "nested-refresh-a"}},
+	}
+	authB := &cliproxyauth.Auth{
+		ProxyURL: "http://127.0.0.1:8080",
+		Metadata: map[string]any{"token": map[string]any{"refreshToken": "nested-refresh-b"}},
+	}
+	anon := &cliproxyauth.Auth{
+		ProxyURL: "http://127.0.0.1:8080",
+	}
+	t.Cleanup(func() {
+		closeAntigravityAuthIdleTransports(authA)
+		closeAntigravityAuthIdleTransports(authB)
+		closeAntigravityAuthIdleTransports(anon)
+	})
+
+	if got := antigravityTransportScope(authA); got == antigravityAnonymousTransportScope {
+		t.Fatal("nested token.refreshToken fell back to anonymous transport scope")
+	}
+	if antigravityTransportScope(authA) == antigravityTransportScope(authB) {
+		t.Fatal("distinct nested token.refreshToken credentials produced identical transport scopes")
+	}
+
+	clientA := newAntigravityHTTPClient(context.Background(), cfg, authA, 0)
+	clientB := newAntigravityHTTPClient(context.Background(), cfg, authB, 0)
+	clientAnon := newAntigravityHTTPClient(context.Background(), cfg, anon, 0)
+	if clientA.Transport == nil || clientB.Transport == nil || clientAnon.Transport == nil {
+		t.Fatal("expected non-nil transports from newAntigravityHTTPClient")
+	}
+	if clientA.Transport == clientB.Transport {
+		t.Fatal("proxied newAntigravityHTTPClient shared transport across distinct nested refreshToken credentials")
+	}
+	if clientA.Transport == clientAnon.Transport || clientB.Transport == clientAnon.Transport {
+		t.Fatal("proxied newAntigravityHTTPClient coalesced nested token credential onto anonymous transport")
+	}
+
+	// Same credential reuses its dedicated transport across requests.
+	if again := newAntigravityHTTPClient(context.Background(), cfg, authA, 0); again.Transport != clientA.Transport {
+		t.Fatal("proxied newAntigravityHTTPClient did not reuse transport for identical nested credential")
 	}
 }
