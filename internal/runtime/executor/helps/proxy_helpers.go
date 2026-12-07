@@ -41,7 +41,7 @@ func NewProxyAwareHTTPClient(ctx context.Context, cfg *config.Config, auth *clip
 	}
 
 	// Priority: request override, then auth.ProxyURL, then cfg.ProxyURL.
-	proxyURL := effectiveProxyURL(ctx, cfg, auth)
+	proxyURL := strings.TrimSpace(effectiveProxyURL(ctx, cfg, auth))
 
 	// Priority 1 & 2: Explicit proxy URL takes precedence over context RoundTripper.
 	if proxyURL != "" {
@@ -49,8 +49,13 @@ func NewProxyAwareHTTPClient(ctx context.Context, cfg *config.Config, auth *clip
 			httpClient.Transport = transport
 			return httpClient
 		}
-		// If proxy setup failed, log and fall through to context RoundTripper
-		log.Debugf("failed to setup proxy from URL: %s, falling back to context transport", proxyutil.Redact(proxyURL))
+		errProxy := fmt.Errorf("invalid proxy %q: failed to build proxy transport", proxyutil.Redact(proxyURL))
+		if _, _, errBuild := proxyutil.BuildHTTPTransport(proxyURL); errBuild != nil {
+			errProxy = fmt.Errorf("invalid proxy %q: %w", proxyutil.Redact(proxyURL), errBuild)
+		}
+		log.Errorf("failed to setup proxy from URL %q: %v", proxyutil.Redact(proxyURL), errProxy)
+		httpClient.Transport = proxyutil.NewFailingRoundTripper(errProxy)
+		return httpClient
 	}
 
 	// Priority 3: Use RoundTripper from context (typically from RoundTripperFor)
@@ -540,12 +545,26 @@ func NewDevinHTTPClient(ctx context.Context, cfg *config.Config, auth *cliproxya
 		}
 	}
 
-	proxyURL := effectiveProxyURL(ctx, cfg, auth)
+	proxyURL := strings.TrimSpace(effectiveProxyURL(ctx, cfg, auth))
+	if proxyURL != "" {
+		if _, errParse := proxyutil.Parse(proxyURL); errParse != nil {
+			errProxy := fmt.Errorf("devin: invalid proxy %q: %w", proxyutil.Redact(proxyURL), errParse)
+			log.Errorf("%v", errProxy)
+			return &http.Client{
+				Transport: proxyutil.NewFailingRoundTripper(errProxy),
+				Timeout:   timeout,
+			}
+		}
+	}
 
 	tr, err := devinTransportCache.Get(proxyURL, func() (*http.Transport, error) {
 		var base *http.Transport
 		if proxyURL != "" {
-			base = buildProxyTransport(proxyURL)
+			var errBuild error
+			base, _, errBuild = proxyutil.BuildHTTPTransport(proxyURL)
+			if errBuild != nil {
+				return nil, fmt.Errorf("devin: invalid proxy %q: %w", proxyutil.Redact(proxyURL), errBuild)
+			}
 		}
 		if base == nil {
 			if dt, ok := http.DefaultTransport.(*http.Transport); ok {
@@ -557,7 +576,14 @@ func NewDevinHTTPClient(ctx context.Context, cfg *config.Config, auth *cliproxya
 		base.DisableCompression = true
 		return base, nil
 	})
-	if err != nil || tr == nil {
+	if err != nil {
+		log.Errorf("%v", err)
+		return &http.Client{
+			Transport: proxyutil.NewFailingRoundTripper(err),
+			Timeout:   timeout,
+		}
+	}
+	if tr == nil {
 		tr = &http.Transport{DisableCompression: true}
 	}
 

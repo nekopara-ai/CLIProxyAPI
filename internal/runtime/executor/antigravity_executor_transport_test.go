@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -656,6 +657,31 @@ func TestAntigravityProxiedHTTP11TransportRejectsInvalidProxy(t *testing.T) {
 	// A failed build must not occupy a cache slot, so a later valid setting still works.
 	if transport := antigravityProxiedHTTP11Transport(auth, "http://127.0.0.1:18099"); transport == nil {
 		t.Fatal("a valid proxy must produce a transport")
+	}
+}
+
+func TestNewAntigravityHTTPClientInvalidProxyFailsClosed(t *testing.T) {
+	var targetHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	auth := antigravityAuthWithIDAndProxy("invalid-proxy-client", "ftp://secret-user:secret-pass@127.0.0.1:21")
+	client := newAntigravityHTTPClient(context.Background(), &config.Config{}, auth, 0)
+	resp, errGet := client.Get(srv.URL)
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	if errGet == nil {
+		t.Fatal("Get() error = nil, want fail-closed error for invalid proxy")
+	}
+	if strings.Contains(errGet.Error(), "secret-user") || strings.Contains(errGet.Error(), "secret-pass") {
+		t.Fatalf("error leaked proxy credentials: %v", errGet)
+	}
+	if targetHits.Load() != 0 {
+		t.Fatalf("target server received %d direct hits, want 0", targetHits.Load())
 	}
 }
 

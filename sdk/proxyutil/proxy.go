@@ -106,6 +106,56 @@ func NewDirectTransport() *http.Transport {
 	return clone
 }
 
+// ContextDialer combines proxy.Dialer and proxy.ContextDialer so callers can
+// use a dialer with either interface without type assertions.
+type ContextDialer interface {
+	proxy.Dialer
+	proxy.ContextDialer
+}
+
+type failingDialer struct {
+	err error
+}
+
+// NewFailingDialer returns a ContextDialer that always fails with err.
+// Callers use it when an explicit proxy configuration is invalid so dials fail
+// closed instead of silently falling back to a direct connection.
+func NewFailingDialer(err error) ContextDialer {
+	if err == nil {
+		err = errors.New("invalid proxy configuration")
+	}
+	return failingDialer{err: err}
+}
+
+func (d failingDialer) Dial(_, _ string) (net.Conn, error) {
+	return nil, d.err
+}
+
+func (d failingDialer) DialContext(_ context.Context, _, _ string) (net.Conn, error) {
+	return nil, d.err
+}
+
+type failingRoundTripper struct {
+	err error
+}
+
+// NewFailingRoundTripper returns an http.RoundTripper that always fails with err.
+// Callers use it when an explicit proxy configuration is invalid so requests fail
+// closed instead of silently falling back to http.DefaultTransport.
+func NewFailingRoundTripper(err error) http.RoundTripper {
+	if err == nil {
+		err = errors.New("invalid proxy configuration")
+	}
+	return failingRoundTripper{err: err}
+}
+
+func (r failingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req != nil && req.Body != nil {
+		_ = req.Body.Close()
+	}
+	return nil, r.err
+}
+
 // socksForwardDialer dials the SOCKS5 proxy itself. It enables TCP keepalive
 // matching net/http.DefaultTransport without setting a fixed dial timeout,
 // relying on caller context deadlines and cancellation to bound dials:

@@ -1596,3 +1596,51 @@ func TestBuildHTTPTransportSOCKS5DialContextTunnel(t *testing.T) {
 		})
 	}
 }
+
+func TestFailingDialerAndRoundTripper(t *testing.T) {
+	t.Parallel()
+
+	sentinel := errors.New("boom proxy")
+
+	d := NewFailingDialer(sentinel)
+	if conn, errDial := d.Dial("tcp", "127.0.0.1:443"); conn != nil || !errors.Is(errDial, sentinel) {
+		t.Fatalf("Dial() = (%v, %v), want (nil, %v)", conn, errDial, sentinel)
+	}
+	if conn, errDial := d.DialContext(context.Background(), "tcp", "127.0.0.1:443"); conn != nil || !errors.Is(errDial, sentinel) {
+		t.Fatalf("DialContext() = (%v, %v), want (nil, %v)", conn, errDial, sentinel)
+	}
+
+	if _, errDefault := NewFailingDialer(nil).DialContext(context.Background(), "tcp", "127.0.0.1:443"); errDefault == nil {
+		t.Fatal("NewFailingDialer(nil) returned nil error, want non-nil error")
+	}
+
+	closed := false
+	body := &closingReadCloser{Reader: strings.NewReader("payload"), onClose: func() { closed = true }}
+	req, errReq := http.NewRequest(http.MethodPost, "https://example.invalid/v1", body)
+	if errReq != nil {
+		t.Fatalf("http.NewRequest: %v", errReq)
+	}
+	rt := NewFailingRoundTripper(sentinel)
+	resp, errRT := rt.RoundTrip(req)
+	if resp != nil || !errors.Is(errRT, sentinel) {
+		t.Fatalf("RoundTrip() = (%v, %v), want (nil, %v)", resp, errRT, sentinel)
+	}
+	if !closed {
+		t.Fatal("expected NewFailingRoundTripper.RoundTrip to close req.Body")
+	}
+	if _, errDefault := NewFailingRoundTripper(nil).RoundTrip(nil); errDefault == nil {
+		t.Fatal("NewFailingRoundTripper(nil).RoundTrip(nil) = nil error, want non-nil error")
+	}
+}
+
+type closingReadCloser struct {
+	io.Reader
+	onClose func()
+}
+
+func (c *closingReadCloser) Close() error {
+	if c.onClose != nil {
+		c.onClose()
+	}
+	return nil
+}

@@ -110,10 +110,12 @@ func (b *releaseConnectionBody) Close() error {
 
 func newUtlsRoundTripper(proxyURL string) *utlsRoundTripper {
 	var dialer proxy.Dialer = proxy.Direct
-	if proxyURL != "" {
-		proxyDialer, mode, errBuild := proxyutil.BuildDialer(proxyURL)
+	if trimmed := strings.TrimSpace(proxyURL); trimmed != "" {
+		proxyDialer, mode, errBuild := proxyutil.BuildDialer(trimmed)
 		if errBuild != nil {
-			log.Errorf("utls: failed to configure proxy dialer for %q: %v", proxyutil.Redact(proxyURL), errBuild)
+			errProxy := fmt.Errorf("utls: invalid proxy %q: %w", proxyutil.Redact(trimmed), errBuild)
+			log.Errorf("%v", errProxy)
+			dialer = proxyutil.NewFailingDialer(errProxy)
 		} else if mode != proxyutil.ModeInherit && proxyDialer != nil {
 			dialer = proxyDialer
 		}
@@ -613,6 +615,11 @@ var chromeRoundTripperCache = internalcache.NewBoundedLRU[string, http.RoundTrip
 // transport, so without the cache every request would still start from an
 // empty handshake.
 func cachedChromeRoundTripper(proxyURL string) http.RoundTripper {
+	if trimmed := strings.TrimSpace(proxyURL); trimmed != "" {
+		if _, errParse := proxyutil.Parse(trimmed); errParse != nil {
+			return newUtlsRoundTripper(trimmed)
+		}
+	}
 	return chromeRoundTripperCache.GetOrAdd(proxyURL, func() http.RoundTripper {
 		return newUtlsRoundTripper(proxyURL)
 	})
@@ -678,12 +685,24 @@ func claudeCodeRequestHeaderOrder(_, requestTarget string) []string {
 }
 
 func cachedClaudeCodeRoundTripper(proxyURL string) http.RoundTripper {
+	if trimmed := strings.TrimSpace(proxyURL); trimmed != "" {
+		if _, errParse := proxyutil.Parse(trimmed); errParse != nil {
+			return newClaudeCodeRoundTripper(trimmed)
+		}
+	}
 	return claudeCodeRoundTripperCache.GetOrAdd(proxyURL, func() http.RoundTripper {
 		return newClaudeCodeRoundTripper(proxyURL)
 	})
 }
 
 func newClaudeCodeRoundTripper(proxyURL string) http.RoundTripper {
+	if trimmed := strings.TrimSpace(proxyURL); trimmed != "" {
+		if _, errParse := proxyutil.Parse(trimmed); errParse != nil {
+			errProxy := fmt.Errorf("claude tls: invalid proxy %q: %w", proxyutil.Redact(trimmed), errParse)
+			log.Errorf("%v", errProxy)
+			return proxyutil.NewFailingRoundTripper(errProxy)
+		}
+	}
 	return newClaudeCodeRoundTripperForDialer(claudeCodeDialer(proxyURL))
 }
 
@@ -692,10 +711,12 @@ func newClaudeCodeRoundTripper(proxyURL string) http.RoundTripper {
 // both keep the same proxy semantics.
 func claudeCodeDialer(proxyURL string) proxy.Dialer {
 	var dialer proxy.Dialer = proxy.Direct
-	if proxyURL != "" {
-		proxyDialer, mode, errBuild := proxyutil.BuildDialer(proxyURL)
+	if trimmed := strings.TrimSpace(proxyURL); trimmed != "" {
+		proxyDialer, mode, errBuild := proxyutil.BuildDialer(trimmed)
 		if errBuild != nil {
-			log.Errorf("claude tls: failed to configure proxy dialer for %q: %v", proxyutil.Redact(proxyURL), errBuild)
+			errProxy := fmt.Errorf("claude tls: invalid proxy %q: %w", proxyutil.Redact(trimmed), errBuild)
+			log.Errorf("%v", errProxy)
+			return proxyutil.NewFailingDialer(errProxy)
 		} else if mode != proxyutil.ModeInherit && proxyDialer != nil {
 			dialer = proxyDialer
 		}
@@ -854,7 +875,18 @@ func NewUtlsHTTPClient(ctx context.Context, cfg *config.Config, auth *cliproxyau
 			clientOut.Transport = &tlsHandshakeTimeoutRoundTripper{base: clientOut.Transport, timeout: handshakeTimeout}
 		}
 	}()
-	proxyURL := effectiveProxyURL(ctx, cfg, auth)
+	proxyURL := strings.TrimSpace(effectiveProxyURL(ctx, cfg, auth))
+	if proxyURL != "" {
+		if _, errParse := proxyutil.Parse(proxyURL); errParse != nil {
+			errProxy := fmt.Errorf("utls: invalid proxy %q: %w", proxyutil.Redact(proxyURL), errParse)
+			log.Errorf("%v", errProxy)
+			client := &http.Client{Transport: proxyutil.NewFailingRoundTripper(errProxy)}
+			if timeout > 0 {
+				client.Timeout = timeout
+			}
+			return client
+		}
+	}
 
 	var ctxRoundTripper http.RoundTripper
 	if ctx != nil {
@@ -870,7 +902,12 @@ func NewUtlsHTTPClient(ctx context.Context, cfg *config.Config, auth *cliproxyau
 			if transport := pooledProxyTransport(proxyURL, cfg, auth); transport != nil {
 				return transport
 			}
-			return standardTransport
+			errProxy := fmt.Errorf("utls: invalid proxy %q: failed to build proxy transport", proxyutil.Redact(proxyURL))
+			if _, _, errBuild := proxyutil.BuildHTTPTransport(proxyURL); errBuild != nil {
+				errProxy = fmt.Errorf("utls: invalid proxy %q: %w", proxyutil.Redact(proxyURL), errBuild)
+			}
+			log.Errorf("%v", errProxy)
+			return proxyutil.NewFailingRoundTripper(errProxy)
 		}
 		// The Anthropic path has its own TLS fingerprint, so it needs its own pool kind.
 		anthropicFn = func() http.RoundTripper {

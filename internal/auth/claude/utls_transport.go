@@ -182,23 +182,35 @@ type utlsRoundTripper struct {
 func newUtlsRoundTripper(cfg *config.SDKConfig) *utlsRoundTripper {
 	var dialer proxy.Dialer = proxy.Direct
 	var proxyURL string
+	var failingDialer proxyutil.ContextDialer
 	if cfg != nil {
 		proxyURL = cfg.ProxyURL
 		proxyDialer, mode, errBuild := proxyutil.BuildDialer(cfg.ProxyURL)
 		if errBuild != nil {
-			log.Errorf("failed to configure proxy dialer for %q: %v", proxyutil.Redact(cfg.ProxyURL), errBuild)
+			errProxy := fmt.Errorf("claude oauth tls: invalid proxy %q: %w", proxyutil.Redact(cfg.ProxyURL), errBuild)
+			log.Errorf("%v", errProxy)
+			failingDialer = proxyutil.NewFailingDialer(errProxy)
+			dialer = failingDialer
 		} else if mode != proxyutil.ModeInherit && proxyDialer != nil {
 			dialer = proxyDialer
 		}
 	}
 
+	var sessionCache tls.ClientSessionCache
+	if failingDialer == nil {
+		sessionCache = claudeOAuthSessionCache(proxyURL)
+	}
 	roundTripper := &utlsRoundTripper{
 		dialer:       dialer,
-		sessionCache: claudeOAuthSessionCache(proxyURL),
+		sessionCache: sessionCache,
 	}
 	roundTripper.transport = &http.Transport{
 		ForceAttemptHTTP2: false,
 		DialTLSContext:    roundTripper.dialTLSContext,
+	}
+	if failingDialer != nil {
+		roundTripper.transport.Proxy = nil
+		roundTripper.transport.DialContext = failingDialer.DialContext
 	}
 	return roundTripper
 }
