@@ -3,7 +3,7 @@ package management
 import (
 	"errors"
 	"fmt"
-	"github.com/router-for-me/CLIProxyAPI/v8/internal/fingerprint"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -20,6 +20,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/credentialweight"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/fingerprint"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
@@ -857,6 +858,10 @@ func (h *Handler) buildAuthFileEntryLocked(auth *coreauth.Auth, quota authFileQu
 			entry["next_refresh_after"] = auth.NextRefreshAfter.UTC().Format(time.RFC3339)
 		}
 		entry["requires_sign_in"] = auth.RequiresSignIn
+		claudeAccountOnHoldDisabled := coreauth.HasClaudeAccountOnHoldDisabled(auth)
+		if statusMessage == "" && claudeAccountOnHoldDisabled {
+			statusMessage = coreauth.ClaudeAccountOnHoldErrorCode
+		}
 		if statusMessage != "" {
 			entry["status_message"] = coreauth.SanitizeRenewalMessage(statusMessage)
 		}
@@ -881,6 +886,12 @@ func (h *Handler) buildAuthFileEntryLocked(auth *coreauth.Auth, quota authFileQu
 				"code":        auth.RefreshError.Code,
 				"message":     auth.RefreshError.Message,
 				"http_status": auth.RefreshError.HTTPStatus,
+			}
+		} else if claudeAccountOnHoldDisabled {
+			entry["refresh_error"] = gin.H{
+				"code":        coreauth.ClaudeAccountOnHoldErrorCode,
+				"message":     coreauth.ClaudeAccountOnHoldErrorCode,
+				"http_status": http.StatusBadRequest,
 			}
 		}
 		if auth.RequiresSignIn {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"time"
 )
 
 type credentialOperation struct{ marker byte }
@@ -13,7 +14,33 @@ type credentialVersion struct{ epoch, generation uint64 }
 
 type credentialOperationKey struct{}
 
+type credentialOperationParentKey struct{}
+
 var errCredentialStopped = errors.New("credential scheduling stopped")
+
+type detachedOperationFinishContext struct {
+	parent context.Context
+	values context.Context
+}
+
+func (c detachedOperationFinishContext) Deadline() (time.Time, bool) { return c.parent.Deadline() }
+func (c detachedOperationFinishContext) Done() <-chan struct{}       { return c.parent.Done() }
+func (c detachedOperationFinishContext) Err() error                  { return c.parent.Err() }
+func (c detachedOperationFinishContext) Value(key any) any           { return c.values.Value(key) }
+
+// DetachCredentialOperationFinish returns a context that preserves all values
+// from ctx and keeps the caller's original deadline/cancellation, without being
+// canceled by BeginCredentialOperation's normal finish cleanup.
+func DetachCredentialOperationFinish(ctx context.Context) context.Context {
+	if ctx == nil {
+		return nil
+	}
+	parent, ok := ctx.Value(credentialOperationParentKey{}).(context.Context)
+	if !ok || parent == nil {
+		return ctx
+	}
+	return detachedOperationFinishContext{parent: parent, values: ctx}
+}
 
 func (m *Manager) credentialStoppedLocked(a, current *Auth) bool {
 	stop := m.credentialStopGeneration[a.ID]
@@ -48,6 +75,7 @@ func (m *Manager) BeginCredentialOperation(ctx context.Context, a *Auth) (contex
 	operation := &credentialOperation{}
 	workCtx, cancelCause := context.WithCancelCause(ctx)
 	cancel := func() { cancelCause(errCredentialStopped) }
+	workCtx = context.WithValue(workCtx, credentialOperationParentKey{}, ctx)
 	workCtx = context.WithValue(workCtx, credentialOperationKey{}, &Auth{ID: a.ID, Generation: a.Generation, RegistrationEpoch: a.RegistrationEpoch})
 	if workCtx.Err() != nil {
 		m.mu.Unlock()
