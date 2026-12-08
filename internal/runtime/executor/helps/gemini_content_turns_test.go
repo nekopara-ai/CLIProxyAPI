@@ -363,3 +363,112 @@ func TestContentHasFunctionResponseMediaSnakeCase(t *testing.T) {
 		})
 	}
 }
+
+func TestEnsureGeminiTrailingContinuationUserContent(t *testing.T) {
+	t.Run("reuses valid non-empty trailing user payload", func(t *testing.T) {
+		input := []byte(`{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}`)
+		out := EnsureGeminiTrailingContinuationUserContent(input, "contents")
+		if &out[0] != &input[0] {
+			t.Fatal("valid request should reuse the input payload")
+		}
+	})
+
+	tests := []struct {
+		name                 string
+		inputJSON            string
+		path                 string
+		wantRoles            string
+		wantTrailingContinue bool
+	}{
+		{
+			name:      "trailing non-empty user unchanged",
+			inputJSON: `{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}`,
+			path:      "contents",
+			wantRoles: "user",
+		},
+		{
+			name:                 "trailing model text appends continuation user turn",
+			inputJSON:            `{"contents":[{"role":"user","parts":[{"text":"hello"}]},{"role":"model","parts":[{"text":"partial answer"}]}]}`,
+			path:                 "contents",
+			wantRoles:            "user,model,user",
+			wantTrailingContinue: true,
+		},
+		{
+			name:                 "trailing assistant text appends continuation user turn",
+			inputJSON:            `{"contents":[{"role":"user","parts":[{"text":"hello"}]},{"role":"assistant","parts":[{"text":"partial answer"}]}]}`,
+			path:                 "contents",
+			wantRoles:            "user,assistant,user",
+			wantTrailingContinue: true,
+		},
+		{
+			name:                 "trailing empty user after model is replaced with continuation user turn",
+			inputJSON:            `{"request":{"contents":[{"role":"user","parts":[{"text":"hello"}]},{"role":"model","parts":[{"text":"partial"}]},{"role":"user","parts":[{"text":""}]}]}}`,
+			path:                 "request.contents",
+			wantRoles:            "user,model,user",
+			wantTrailingContinue: true,
+		},
+		{
+			name:                 "trailing whitespace user after model is replaced with continuation user turn",
+			inputJSON:            `{"contents":[{"role":"user","parts":[{"text":"hello"}]},{"role":"model","parts":[{"text":"partial"}]},{"role":"user","parts":[{"text":"   "}]}]}`,
+			path:                 "contents",
+			wantRoles:            "user,model,user",
+			wantTrailingContinue: true,
+		},
+		{
+			name:      "trailing user inlineData after model is preserved",
+			inputJSON: `{"contents":[{"role":"user","parts":[{"text":"hello"}]},{"role":"model","parts":[{"text":"partial"}]},{"role":"user","parts":[{"inlineData":{"mimeType":"image/png","data":"AAAA"}}]}]}`,
+			path:      "contents",
+			wantRoles: "user,model,user",
+		},
+		{
+			name:      "trailing model text functionResponse is preserved",
+			inputJSON: `{"contents":[{"role":"user","parts":[{"text":"hello"}]},{"role":"model","parts":[{"functionResponse":{"name":"run","response":{"result":"ok"}}}]}]}`,
+			path:      "contents",
+			wantRoles: "user,model",
+		},
+		{
+			name:                 "trailing model media functionResponse appends continuation user turn",
+			inputJSON:            `{"contents":[{"role":"model","parts":[{"functionCall":{"name":"view_image"}}]},{"role":"model","parts":[{"functionResponse":{"name":"view_image","response":{"result":""},"parts":[{"inlineData":{"mimeType":"image/png","data":"AAAA"}}]}}]}]}`,
+			path:                 "contents",
+			wantRoles:            "model,model,user",
+			wantTrailingContinue: true,
+		},
+		{
+			name:      "trailing empty user after user is preserved",
+			inputJSON: `{"contents":[{"role":"user","parts":[{"text":"hello"}]},{"role":"user","parts":[{"text":""}]}]}`,
+			path:      "contents",
+			wantRoles: "user,user",
+		},
+		{
+			name:      "only empty user turn is preserved",
+			inputJSON: `{"contents":[{"role":"user","parts":[{"text":""}]}]}`,
+			path:      "contents",
+			wantRoles: "user",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out := EnsureGeminiTrailingContinuationUserContent([]byte(tt.inputJSON), tt.path)
+			contents := ojson.GetBytes(out, tt.path).Array()
+			roles := make([]string, 0, len(contents))
+			for _, content := range contents {
+				roles = append(roles, content.Get("role").String())
+			}
+			if got := strings.Join(roles, ","); got != tt.wantRoles {
+				t.Fatalf("roles = %q, want %q; output=%s", got, tt.wantRoles, out)
+			}
+			if tt.wantTrailingContinue {
+				last := contents[len(contents)-1]
+				if got := last.Get("parts.0.text").String(); got != "Continue." {
+					t.Fatalf("trailing user text = %q, want Continue.; output=%s", got, out)
+				}
+			} else if strings.Contains(tt.name, "inlineData after model") {
+				last := contents[len(contents)-1]
+				if !last.Get("parts.0.inlineData").Exists() {
+					t.Fatalf("expected inlineData part to be preserved; output=%s", out)
+				}
+			}
+		})
+	}
+}

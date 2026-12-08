@@ -707,8 +707,8 @@ func TestAntigravityStreamAppendsTrailingUserForGeminiTrailingModelTurn(t *testi
 
 		contents := ojson.GetBytes(body, "request.contents").Array()
 		if len(contents) > 0 {
-			lastRole := contents[len(contents)-1].Get("role").String()
-			if lastRole == "model" || lastRole == "assistant" {
+			effective := issue6530EffectiveContents(body)
+			if len(effective) == 0 || !issue6530AcceptedTail(effective[len(effective)-1]) {
 				w.WriteHeader(http.StatusBadRequest)
 				_, _ = w.Write([]byte(`{"error":{"code":400,"message":"Requests ending with a model turn are not supported."}}`))
 				return
@@ -748,8 +748,8 @@ func TestAntigravityStreamAppendsTrailingUserForGeminiTrailingModelTurn(t *testi
 	if got := lastContent.Get("role").String(); got != "user" {
 		t.Fatalf("trailing turn role = %q, want user; body=%s", got, body)
 	}
-	if got := lastContent.Get("parts.0.text").String(); got != "" {
-		t.Fatalf("trailing turn text = %q, want empty string; body=%s", got, body)
+	if got := lastContent.Get("parts.0.text").String(); got != "Continue." {
+		t.Fatalf("trailing turn text = %q, want Continue.; body=%s", got, body)
 	}
 }
 
