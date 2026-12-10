@@ -1678,7 +1678,16 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 	lastAttemptedAuthID := ""
 	var lastErr error
 	var upstreamErr error
+	var currentSlotRelease func()
+	releaseCurrentSlot := func() {
+		if currentSlotRelease != nil {
+			currentSlotRelease()
+			currentSlotRelease = nil
+		}
+	}
+	defer releaseCurrentSlot()
 	for {
+		releaseCurrentSlot()
 		if maxRetryCredentials > 0 && len(attempted) >= maxRetryCredentials {
 			if lastErr != nil {
 				return cliproxyexecutor.Response{}, preferredExecutionAttemptError(lastErr, upstreamErr)
@@ -1709,7 +1718,8 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 			pickOpts = withHomeAuthCount(pickOpts, homeAuthCount)
 			pickOpts = withHomeExcludedAuthIDs(pickOpts, tried)
 		}
-		auth, executor, provider, errPick := m.pickNextMixedWithLazyDiscovery(ctx, providers, routeModel, pickOpts, tried)
+		auth, executor, provider, slotRelease, errPick := m.pickNextWithStandaloneConcurrency(ctx, providers, routeModel, pickOpts, tried)
+		currentSlotRelease = slotRelease
 		if errPick == nil {
 			updateInFlightScopeProvider(ctx, provider)
 		}
@@ -2419,7 +2429,16 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 	var lastErr error
 	var upstreamErr error
 	var roundTiming homeRetryRoundTiming
+	var currentSlotRelease func()
+	releaseCurrentSlot := func() {
+		if currentSlotRelease != nil {
+			currentSlotRelease()
+			currentSlotRelease = nil
+		}
+	}
+	defer releaseCurrentSlot()
 	for {
+		releaseCurrentSlot()
 		allowSameAuthRetry := homeMode && homeSameAuthRetryPending && lastHomeAuthID != "" && homeSameAuthRetries[lastHomeAuthID] == 0
 		if maxRetryCredentials > 0 && len(attempted) >= maxRetryCredentials && !allowSameAuthRetry {
 			if lastErr != nil {
@@ -2470,7 +2489,9 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 				provider = selection.Provider
 			}
 		} else {
-			auth, executor, provider, errPick = m.pickNextMixedWithLazyDiscovery(ctx, providers, routeModel, pickOpts, tried)
+			var slotRelease func()
+			auth, executor, provider, slotRelease, errPick = m.pickNextWithStandaloneConcurrency(ctx, providers, routeModel, pickOpts, tried)
+			currentSlotRelease = slotRelease
 			if errPick == nil {
 				updateInFlightScopeProvider(ctx, provider)
 			}
@@ -2899,6 +2920,11 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 				return wrapHomeStream(ctx, streamResult, nil, releaseAttempt), nil
 			}
 			return wrapHomeStream(ctx, streamResult, selection, releaseAttempt), nil
+		}
+		if currentSlotRelease != nil {
+			slotRelease := currentSlotRelease
+			currentSlotRelease = nil
+			streamResult = wrapStandaloneConcurrencyStreamResult(streamResult, slotRelease, ctx)
 		}
 		return streamResult, nil
 	}

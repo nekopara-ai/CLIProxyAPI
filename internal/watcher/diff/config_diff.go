@@ -239,6 +239,12 @@ func BuildConfigChangeDetails(oldCfg, newCfg *config.Config) []string {
 	if oldCfg.Routing.Strategy != newCfg.Routing.Strategy {
 		changes = append(changes, fmt.Sprintf("routing.strategy: %s -> %s", oldCfg.Routing.Strategy, newCfg.Routing.Strategy))
 	}
+	if !reflect.DeepEqual(oldCfg.Routing.MaxCredentialConcurrency, newCfg.Routing.MaxCredentialConcurrency) {
+		changes = append(changes, fmt.Sprintf("routing.max-credential-concurrency: %v -> %v", oldCfg.Routing.MaxCredentialConcurrency, newCfg.Routing.MaxCredentialConcurrency))
+	}
+	if strings.TrimSpace(oldCfg.Routing.MaxCredentialConcurrencyWait) != strings.TrimSpace(newCfg.Routing.MaxCredentialConcurrencyWait) {
+		changes = append(changes, fmt.Sprintf("routing.max-credential-concurrency-wait: %s -> %s", strings.TrimSpace(oldCfg.Routing.MaxCredentialConcurrencyWait), strings.TrimSpace(newCfg.Routing.MaxCredentialConcurrencyWait)))
+	}
 	if !reflect.DeepEqual(oldCfg.Payload, newCfg.Payload) {
 		changes = appendPayloadConfigChanges(changes, oldCfg.Payload, newCfg.Payload)
 	}
