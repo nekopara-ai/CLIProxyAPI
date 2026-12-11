@@ -76,7 +76,7 @@ func TestApplyTimezoneOverrideRemovesPublishedToolHomePath(t *testing.T) {
 	if strings.Contains(envText, "/root/.codex") || strings.Contains(envText, "\u034F") {
 		t.Fatalf("published tool home path remained: %q", envText)
 	}
-	if !strings.Contains(envText, "/workspace/visualizations/example") || !strings.Contains(envText, "/workspace/skills") {
+	if !strings.Contains(envText, "/home/user/workspace/visualizations/example") || !strings.Contains(envText, "/home/user/workspace/skills") {
 		t.Fatalf("portable workspace paths missing: %q", envText)
 	}
 }

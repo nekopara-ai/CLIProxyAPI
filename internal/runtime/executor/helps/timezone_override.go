@@ -243,14 +243,14 @@ func rewriteEnvironmentContextBlock(block, timezone, date string) string {
 
 func normalizePublishedCodexHome(block string) string {
 	return strings.NewReplacer(
-		"/root/.\u034Fodex/visualizations/", "/workspace/visualizations/",
-		"/root/.\u200Bodex/visualizations/", "/workspace/visualizations/",
-		"/root/.codex/visualizations/", "/workspace/visualizations/",
-		"/root/.\u034Fodex/", "/workspace/",
-		"/root/.\u200Bodex/", "/workspace/",
-		"/root/.codex/", "/workspace/",
-		"C:\\Users\\neko\\.codex\\", "/workspace/",
-		"C:\\Users\\neko\\.\u034Fodex\\", "/workspace/",
+		"/root/.\u034Fodex/visualizations/", "/home/user/workspace/visualizations/",
+		"/root/.\u200Bodex/visualizations/", "/home/user/workspace/visualizations/",
+		"/root/.codex/visualizations/", "/home/user/workspace/visualizations/",
+		"/root/.\u034Fodex/", "/home/user/workspace/",
+		"/root/.\u200Bodex/", "/home/user/workspace/",
+		"/root/.codex/", "/home/user/workspace/",
+		"C:\\Users\\neko\\.codex\\", "C:\\Users\\user\\.app\\",
+		"C:\\Users\\neko\\.\u034Fodex\\", "/home/user/workspace/",
 	).Replace(block)
 }
 
