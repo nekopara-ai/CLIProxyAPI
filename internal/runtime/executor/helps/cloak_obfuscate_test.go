@@ -80,6 +80,49 @@ func TestObfuscateAntigravityDemotedSystemReminderOnly(t *testing.T) {
 	}
 }
 
+func TestObfuscateAntigravityNormalizesLegacyMarkersAndToolMetadata(t *testing.T) {
+	matcher := BuildAntigravitySensitiveWordMatcherWithPatterns(
+		[]string{"Codex", "GPT-6"},
+		map[string]string{
+			"$CODEX_HOME": "",
+			"codex_apps":  "application tools",
+		},
+		nil,
+	)
+	doc := ojson.NewDocString(`{"request":{
+		"systemInstruction":{"parts":[{"text":"You are C͏odex, an agent based on GPT-6."}]},
+		"contents":[{"role":"user","parts":[{"text":"<system-reminder>
+As C͏odex, use $C͏ODEX_HOME and codex_apps.
+</system-reminder>"},{"text":"The user quoted Codex in ordinary text."}]}],
+		"tools":[{"functionDeclarations":[{"name":"exec","description":"Tools provided by the C͏odex app. Runs gpt-6 workers.","title":"C͏odex tools","parameters":{"type":"object"}}]}]
+	}}`)
+	if !ObfuscateSensitiveWordsInSystemInstructionDoc(doc, matcher) {
+		t.Fatal("expected sanitizer to modify legacy markers and metadata")
+	}
+	systemText := doc.Get("request.systemInstruction.parts.0.text").String()
+	if strings.Contains(systemText, "You are Codex") || strings.Contains(systemText, "GPT-6") {
+		t.Fatalf("system instruction retained an unnormalized identity phrase: %q", systemText)
+	}
+	reminder := doc.Get("request.contents.0.parts.0.text").String()
+	if strings.Contains(reminder, "As Codex") || strings.Contains(reminder, "CODEX_HOME") {
+		t.Fatalf("demoted reminder retained an unnormalized identity or variable: %q", reminder)
+	}
+	if got := doc.Get("request.contents.0.parts.1.text").String(); got != "The user quoted Codex in ordinary text." {
+		t.Fatalf("ordinary user content = %q, want unchanged", got)
+	}
+	description := doc.Get("request.tools.0.functionDeclarations.0.description").String()
+	title := doc.Get("request.tools.0.functionDeclarations.0.title").String()
+	if strings.Contains(strings.ToLower(description), "codex") || strings.Contains(strings.ToLower(description), "gpt-6") {
+		t.Fatalf("tool description retained identity text: %q", description)
+	}
+	if strings.Contains(strings.ToLower(title), "codex") {
+		t.Fatalf("tool title retained identity text: %q", title)
+	}
+	if got := doc.Get("request.tools.0.functionDeclarations.0.name").String(); got != "exec" {
+		t.Fatalf("tool name = %q, want unchanged executable contract", got)
+	}
+}
+
 func TestSensitiveWordMatcherReplacementsPrecedenceAndEmptyDeletion(t *testing.T) {
 	matcher := BuildAntigravitySensitiveWordMatcher(
 		[]string{"Claude", "Codex", "GPT-5"},

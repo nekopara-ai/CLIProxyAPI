@@ -322,6 +322,41 @@ func TestAntigravityExecuteObfuscatesDemotedResponsesDeveloperMessage(t *testing
 	}
 }
 
+func TestAntigravitySanitizesLegacyMarkersDemotedRemindersAndToolMetadata(t *testing.T) {
+	executor := NewAntigravityExecutor(&config.Config{
+		Antigravity: config.AntigravityConfig{
+			SensitiveWords: []string{"Codex", "GPT-6"},
+			SensitiveWordsReplace: map[string]string{
+				"$CODEX_HOME": "",
+				"codex_apps":  "application tools",
+			},
+		},
+	})
+	payload := []byte(`{"request":{
+		"systemInstruction":{"parts":[{"text":"You are C͏odex, an agent based on GPT-6."}]},
+		"contents":[{"role":"user","parts":[{"text":"<system-reminder>\nAs C͏odex, use $C͏ODEX_HOME and codex_apps.\n</system-reminder>"},{"text":"Discuss Codex as a normal user quotation."}]}],
+		"tools":[{"functionDeclarations":[{"name":"exec","description":"Tools provided by the C͏odex app. Runs gpt-6 workers.","parameters":{"type":"object"}}]}]
+	}}`)
+	got := executor.obfuscateSensitiveWords(payload)
+	if ojson.GetBytes(got, "request.systemInstruction.parts.0.text").String() == "You are C͏odex, an agent based on GPT-6." {
+		t.Fatalf("system instruction was not sanitized: %s", got)
+	}
+	reminder := ojson.GetBytes(got, "request.contents.0.parts.0.text").String()
+	if strings.Contains(reminder, "$C͏ODEX_HOME") || strings.Contains(strings.ToLower(reminder), "codex_apps") {
+		t.Fatalf("demoted reminder retained identity markers: %q", reminder)
+	}
+	if ordinary := ojson.GetBytes(got, "request.contents.0.parts.1.text").String(); ordinary != "Discuss Codex as a normal user quotation." {
+		t.Fatalf("ordinary user content changed: %q", ordinary)
+	}
+	description := ojson.GetBytes(got, "request.tools.0.functionDeclarations.0.description").String()
+	if strings.Contains(strings.ToLower(description), "codex") || strings.Contains(strings.ToLower(description), "gpt-6") {
+		t.Fatalf("tool description retained identity text: %q", description)
+	}
+	if name := ojson.GetBytes(got, "request.tools.0.functionDeclarations.0.name").String(); name != "exec" {
+		t.Fatalf("tool name = %q, want unchanged executable contract", name)
+	}
+}
+
 func TestAntigravityStreamObfuscatesSensitiveSystemInstruction(t *testing.T) {
 	captured := make(chan []byte, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -111,6 +111,19 @@ func (e *AntigravityExecutor) obfuscateSensitiveWords(payload []byte) []byte {
 	return helps.ObfuscateSensitiveWordsInSystemInstruction(payload, matcher)
 }
 
+// sanitizeAntigravityBaseline applies the same Antigravity payload sanitization
+// to the pristine baseline used by payload rules and response translation.
+func (e *AntigravityExecutor) sanitizeAntigravityBaseline(payload []byte) []byte {
+	if len(payload) == 0 {
+		return payload
+	}
+	matcher := e.getSensitiveWordMatcher()
+	if matcher == nil {
+		return payload
+	}
+	return helps.ObfuscateSensitiveWordsInSystemInstruction(payload, matcher)
+}
+
 func (e *AntigravityExecutor) obfuscateSensitiveWordsDoc(doc *ojson.Doc) bool {
 	if doc == nil {
 		return false

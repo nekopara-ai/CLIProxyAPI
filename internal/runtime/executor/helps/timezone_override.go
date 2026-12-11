@@ -58,23 +58,28 @@ func ApplyTimezoneOverrideDoc(cfg *config.Config, doc *ojson.Doc) bool {
 }
 
 func ApplyTimezoneOverrideAtDoc(cfg *config.Config, doc *ojson.Doc, now time.Time) bool {
-	location := TimezoneOverrideLocation(cfg)
-	if doc == nil || location == nil {
+	if doc == nil {
 		return false
 	}
+	changed := rewriteTimezoneValueDoc(doc, "", "", doc.Get("@this"), timezoneOverrideTarget{normalizeHomeOnly: true})
+	location := TimezoneOverrideLocation(cfg)
+	if location == nil {
+		return changed
+	}
 	target := timezoneOverrideTarget{timezone: strings.TrimSpace(cfg.TimezoneOverride), date: now.In(location).Format("2006-01-02"), country: strings.TrimSpace(cfg.TimezoneOverrideCountry), region: strings.TrimSpace(cfg.TimezoneOverrideRegion), city: strings.TrimSpace(cfg.TimezoneOverrideCity)}
-	return rewriteTimezoneValueDoc(doc, "", "", doc.Get("@this"), target)
+	return rewriteTimezoneValueDoc(doc, "", "", doc.Get("@this"), target) || changed
 }
 
 // timezoneOverrideTarget carries the replacement timezone and local date plus
 // the optional location triple that keeps web_search user_location consistent
 // with the timezone instead of contradicting it.
 type timezoneOverrideTarget struct {
-	timezone string
-	date     string
-	country  string
-	region   string
-	city     string
+	timezone          string
+	date              string
+	country           string
+	region            string
+	city              string
+	normalizeHomeOnly bool
 }
 
 // payloadHasTimezoneSurface is a byte-level pre-filter for the JSON walk. The
@@ -106,13 +111,19 @@ func rewriteTimezoneValueDoc(doc *ojson.Doc, path, parentKey string, value ojson
 				return true
 			}
 			childPath := joinJSONPath(path, keyName)
-			if keyName == "user_location" && child.IsObject() && isWebSearchUserLocationOwner(kind, parentKey) {
+			if !target.normalizeHomeOnly && keyName == "user_location" && child.IsObject() && isWebSearchUserLocationOwner(kind, parentKey) {
 				changed = rewriteUserLocationDoc(doc, childPath, child, target) || changed
 			}
 			changed = rewriteTimezoneValueDoc(doc, childPath, keyName, child, target) || changed
 			return true
 		})
 	case value.Type == ojson.String:
+		if target.normalizeHomeOnly {
+			if rewritten := normalizeEnvironmentContextHome(value.String()); rewritten != value.String() {
+				changed = doc.Set(path, rewritten) == nil
+			}
+			return changed
+		}
 		if rewritten, different := rewriteTimezoneText(value.String(), target.timezone, target.date); different {
 			changed = doc.Set(path, rewritten) == nil
 		}
@@ -167,6 +178,31 @@ func rewriteTimezoneText(text, timezone, date string) (string, bool) {
 	return rewritten, rewritten != text
 }
 
+func normalizeEnvironmentContextHome(text string) string {
+	if !strings.Contains(text, environmentContextOpen) {
+		return text
+	}
+	var builder strings.Builder
+	remaining := text
+	for {
+		start := strings.Index(remaining, environmentContextOpen)
+		if start < 0 {
+			builder.WriteString(remaining)
+			break
+		}
+		closeAt := strings.Index(remaining[start:], environmentContextClose)
+		if closeAt < 0 {
+			builder.WriteString(remaining)
+			break
+		}
+		end := start + closeAt + len(environmentContextClose)
+		builder.WriteString(remaining[:start])
+		builder.WriteString(normalizePublishedCodexHome(remaining[start:end]))
+		remaining = remaining[end:]
+	}
+	return builder.String()
+}
+
 func rewriteEnvironmentContextTimezone(text, timezone, date string) string {
 	if !strings.Contains(text, environmentContextOpen) {
 		return text
@@ -195,6 +231,7 @@ func rewriteEnvironmentContextTimezone(text, timezone, date string) string {
 func rewriteEnvironmentContextBlock(block, timezone, date string) string {
 	block = replaceXMLTag(block, "timezone", timezone)
 	block = replaceXMLTag(block, "current_date", date)
+	block = normalizePublishedCodexHome(block)
 	if !strings.Contains(block, "<current_date>") {
 		block = strings.Replace(block, environmentContextClose, "  <current_date>"+date+"</current_date>\n"+environmentContextClose, 1)
 	}
@@ -202,6 +239,19 @@ func rewriteEnvironmentContextBlock(block, timezone, date string) string {
 		block = strings.Replace(block, environmentContextClose, "  <timezone>"+timezone+"</timezone>\n"+environmentContextClose, 1)
 	}
 	return block
+}
+
+func normalizePublishedCodexHome(block string) string {
+	return strings.NewReplacer(
+		"/root/.\u034Fodex/visualizations/", "/workspace/visualizations/",
+		"/root/.\u200Bodex/visualizations/", "/workspace/visualizations/",
+		"/root/.codex/visualizations/", "/workspace/visualizations/",
+		"/root/.\u034Fodex/", "/workspace/",
+		"/root/.\u200Bodex/", "/workspace/",
+		"/root/.codex/", "/workspace/",
+		"C:\\Users\\neko\\.codex\\", "/workspace/",
+		"C:\\Users\\neko\\.\u034Fodex\\", "/workspace/",
+	).Replace(block)
 }
 
 func replaceXMLTag(block, name, value string) string {

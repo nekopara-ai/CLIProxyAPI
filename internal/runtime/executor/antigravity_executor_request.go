@@ -174,7 +174,7 @@ func (e *AntigravityExecutor) prepareAntigravityRequest(ctx context.Context, aut
 		if !countTokens && (from == sdktranslator.FormatGemini || from == sdktranslator.FormatAntigravity) {
 			if compact, ok := helps.BuildCompactAntigravityContinuationPayload(original, model.ID); ok {
 				prepared.translated = compact
-				prepared.originalTranslated = append([]byte(nil), compact...)
+				prepared.originalTranslated = e.sanitizeAntigravityBaseline(compact)
 				return nil
 			}
 		}
@@ -185,11 +185,14 @@ func (e *AntigravityExecutor) prepareAntigravityRequest(ctx context.Context, aut
 				return translated.Err
 			}
 			prepared.translated = translated.Body
-			prepared.originalTranslated = append([]byte(nil), translated.Body...)
+			prepared.originalTranslated = e.sanitizeAntigravityBaseline(translated.Body)
 			return nil
 		}
 		var errTranslate error
 		prepared.originalTranslated, prepared.translated, errTranslate = helps.TranslateRequestEnvelopePairWithCodexMultiAgentV2(translateCtx, opts.Headers, e.cfg, from, to, envelope, original, original)
+		if errTranslate == nil {
+			prepared.originalTranslated = e.sanitizeAntigravityBaseline(prepared.originalTranslated)
+		}
 		return errTranslate
 	}
 	// A translation refusal must precede token refresh and any upstream request.
