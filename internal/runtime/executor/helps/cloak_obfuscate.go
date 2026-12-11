@@ -786,7 +786,8 @@ func ObfuscateSensitiveWordsInSystemInstruction(payload []byte, matcher *Sensiti
 	return doc.Bytes()
 }
 
-// ObfuscateSensitiveWordsInSystemInstructionDoc obfuscates sensitive words in an Antigravity system instruction in place on doc.
+// ObfuscateSensitiveWordsInSystemInstructionDoc obfuscates sensitive words in
+// Antigravity system instructions, including demoted system reminders, in place on doc.
 func ObfuscateSensitiveWordsInSystemInstructionDoc(doc *ojson.Doc, matcher *SensitiveWordMatcher) bool {
 	if !matcher.hasRules() || doc == nil || doc.Len() == 0 {
 		return false
@@ -825,8 +826,59 @@ func ObfuscateSensitiveWordsInSystemInstructionDoc(doc *ojson.Doc, matcher *Sens
 			return true
 		})
 	}
+	if obfuscateAntigravityDemotedSystemRemindersDoc(doc, matcher) {
+		modified = true
+	}
 
 	return modified
+}
+
+func obfuscateAntigravityDemotedSystemRemindersDoc(doc *ojson.Doc, matcher *SensitiveWordMatcher) bool {
+	contents := doc.Get("request.contents")
+	if !contents.IsArray() {
+		return false
+	}
+	modified := false
+	contents.ForEach(func(contentKey, content ojson.Result) bool {
+		if content.Get("role").String() != "user" {
+			return true
+		}
+		parts := content.Get("parts")
+		if !parts.IsArray() {
+			return true
+		}
+		parts.ForEach(func(partKey, part ojson.Result) bool {
+			if part.Get("text").Type != ojson.String {
+				return true
+			}
+			text := part.Get("text").String()
+			obfuscated := obfuscateAntigravitySystemReminderText(text, matcher)
+			if obfuscated != text {
+				path := "request.contents." + contentKey.String() + ".parts." + partKey.String() + ".text"
+				if errSet := doc.Set(path, obfuscated); errSet == nil {
+					modified = true
+				}
+			}
+			return true
+		})
+		return true
+	})
+	return modified
+}
+
+func obfuscateAntigravitySystemReminderText(text string, matcher *SensitiveWordMatcher) string {
+	const startTag = "<system-reminder>"
+	const endTag = "</system-reminder>"
+	trimmed := strings.TrimSpace(text)
+	if !strings.HasPrefix(trimmed, startTag) || !strings.HasSuffix(trimmed, endTag) {
+		return text
+	}
+	start := strings.Index(text, startTag) + len(startTag)
+	end := strings.LastIndex(text, endTag)
+	if end < start {
+		return text
+	}
+	return text[:start] + matcher.obfuscateText(text[start:end]) + text[end:]
 }
 
 func obfuscateSystemBlocksDoc(doc *ojson.Doc, matcher *SensitiveWordMatcher) bool {

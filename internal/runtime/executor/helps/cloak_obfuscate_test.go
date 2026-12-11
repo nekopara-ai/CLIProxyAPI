@@ -49,6 +49,37 @@ func TestBuildAntigravitySensitiveWordMatcherSubwordsAndPunctuation(t *testing.T
 	}
 }
 
+func TestObfuscateAntigravityDemotedSystemReminderOnly(t *testing.T) {
+	matcher := BuildAntigravitySensitiveWordMatcherWithPatterns(nil, map[string]string{
+		"You are Codex, an agent based on GPT-5.": "",
+		"You are Codex, a coding agent.":          "You are a helpful coding assistant.",
+	}, nil)
+	doc := ojson.NewDocString(`{"request":{"contents":[
+		{"role":"user","parts":[{"text":"<system-reminder>\n<model_switch>\nYou are Codex, an agent based on GPT-5.\nYou are Codex, a coding agent.\n</model_switch>\n</system-reminder>"}]},
+		{"role":"user","parts":[{"text":"You are Codex, an agent based on GPT-5."},{"text":"<model_switch>You are Codex, a coding agent.</model_switch>"}]},
+		{"role":"model","parts":[{"text":"<system-reminder>\nYou are Codex, a coding agent.\n</system-reminder>"}]}
+	]}}`)
+	if !ObfuscateSensitiveWordsInSystemInstructionDoc(doc, matcher) {
+		t.Fatal("expected the demoted system reminder to be modified")
+	}
+	wantReminder := "<system-reminder>\n<model_switch>\n\nYou are a helpful coding assistant.\n</model_switch>\n</system-reminder>"
+	if got := doc.Get("request.contents.0.parts.0.text").String(); got != wantReminder {
+		t.Fatalf("demoted reminder = %q, want %q", got, wantReminder)
+	}
+	for index, want := range []string{
+		"You are Codex, an agent based on GPT-5.",
+		"<model_switch>You are Codex, a coding agent.</model_switch>",
+	} {
+		path := fmt.Sprintf("request.contents.1.parts.%d.text", index)
+		if got := doc.Get(path).String(); got != want {
+			t.Fatalf("ordinary user part %d = %q, want unchanged %q", index, got, want)
+		}
+	}
+	if got := doc.Get("request.contents.2.parts.0.text").String(); got != "<system-reminder>\nYou are Codex, a coding agent.\n</system-reminder>" {
+		t.Fatalf("model part = %q, want unchanged", got)
+	}
+}
+
 func TestSensitiveWordMatcherReplacementsPrecedenceAndEmptyDeletion(t *testing.T) {
 	matcher := BuildAntigravitySensitiveWordMatcher(
 		[]string{"Claude", "Codex", "GPT-5"},

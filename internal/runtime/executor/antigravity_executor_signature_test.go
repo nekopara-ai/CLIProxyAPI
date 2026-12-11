@@ -244,6 +244,84 @@ func TestAntigravitySensitiveWordsObfuscatesSystemInstructionOnly(t *testing.T) 
 	}
 }
 
+func TestAntigravityExecuteObfuscatesDemotedResponsesDeveloperMessage(t *testing.T) {
+	captured := make(chan []byte, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, errRead := io.ReadAll(r.Body)
+		if errRead != nil {
+			t.Errorf("read request body: %v", errRead)
+			return
+		}
+		captured <- body
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"OK"}]},"finishReason":"STOP"}]}}`))
+	}))
+	defer server.Close()
+
+	executor := NewAntigravityExecutor(&config.Config{
+		Antigravity: config.AntigravityConfig{SensitiveWordsReplace: map[string]string{
+			"You are Codex, an agent based on GPT-5.": "",
+			"You are Codex, a coding agent.":          "You are a helpful coding assistant.",
+		}},
+		RequestRetry: 1,
+	})
+	_, errExecute := executor.Execute(context.Background(), &cliproxyauth.Auth{
+		Metadata: map[string]any{
+			"access_token": "token-123",
+			"expired":      time.Now().Add(24 * time.Hour).Format(time.RFC3339),
+			"project_id":   "project-1",
+		},
+		Attributes: map[string]string{"base_url": server.URL},
+	}, cliproxyexecutor.Request{
+		Model: "gemini-4-hydrogen-xhigh",
+		Payload: []byte(`{
+			"model":"gemini-4-hydrogen-xhigh",
+			"instructions":"Follow the conversation.",
+			"input":[
+				{"type":"message","role":"user","content":[{"type":"input_text","text":"Continue."}]},
+				{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Earlier response."}]},
+				{"type":"message","role":"developer","content":[{"type":"input_text","text":"<model_switch>\nYou are Codex, an agent based on GPT-5.\nYou are Codex, a coding agent.\n</model_switch>"}]},
+				{"type":"message","role":"user","content":[{"type":"input_text","text":"Discuss You are Codex, a coding agent. as a user-authored quotation."}]}
+			],
+			"max_output_tokens":128,
+			"stream":false
+		}`),
+	}, cliproxyexecutor.Options{
+		SourceFormat:   sdktranslator.FormatOpenAIResponse,
+		ResponseFormat: sdktranslator.FormatOpenAIResponse,
+		Stream:         false,
+	})
+	if errExecute != nil {
+		t.Fatalf("Execute() error = %v", errExecute)
+	}
+	body := <-captured
+	reminders := 0
+	ordinaryUserTextPreserved := false
+	ojson.GetBytes(body, "request.contents").ForEach(func(_, content ojson.Result) bool {
+		content.Get("parts").ForEach(func(_, part ojson.Result) bool {
+			text := part.Get("text").String()
+			if strings.HasPrefix(text, "<system-reminder>") {
+				reminders++
+				want := "<system-reminder>\n<model_switch>\n\nYou are a helpful coding assistant.\n</model_switch>\n</system-reminder>"
+				if text != want {
+					t.Errorf("demoted reminder = %q, want %q", text, want)
+				}
+			}
+			if text == "Discuss You are Codex, a coding agent. as a user-authored quotation." {
+				ordinaryUserTextPreserved = true
+			}
+			return true
+		})
+		return true
+	})
+	if reminders != 1 {
+		t.Fatalf("demoted reminders = %d, want 1; body=%s", reminders, body)
+	}
+	if !ordinaryUserTextPreserved {
+		t.Fatalf("ordinary user text was changed; body=%s", body)
+	}
+}
+
 func TestAntigravityStreamObfuscatesSensitiveSystemInstruction(t *testing.T) {
 	captured := make(chan []byte, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
