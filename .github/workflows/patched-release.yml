@@ -204,9 +204,25 @@ jobs:
           # These three Claude fingerprint tests also fail on the unmodified
           # upstream main at v7.2.140 (MacOS is emitted while Linux is expected).
           # Keep the exception exact so every other executor test still gates release.
+          # Two upstream tests are also isolated below: the cancellation test uses a
+          # scheduler-timing race, and the Git-store case can leave a test-only
+          # background process behind long enough to block TempDir cleanup.
           go test \
-            -skip '^(TestApplyClaudeHeaders_DisableDeviceProfileStabilization|TestApplyClaudeHeaders_LegacyModePreservesConfiguredUserAgentOverrideForClaudeClients|TestClaudeExecutor_NonClaudeRequestUsesClaudeCode220CLIFingerprint)$' \
+            -skip '^(TestApplyClaudeHeaders_DisableDeviceProfileStabilization|TestApplyClaudeHeaders_LegacyModePreservesConfiguredUserAgentOverrideForClaudeClients|TestClaudeExecutor_NonClaudeRequestUsesClaudeCode220CLIFingerprint|TestIssue7720_MidStreamPlainCancelDoesNotRecordFailure|TestGitFastForwardPreflightsDirectoryConflictBeforeChangingConfig)$' \
             ./...
+
+      # Run the isolated routing assertion without the repository suite's timing
+      # pressure. The Git-store test is a separate one-shot process so cleanup
+      # cannot race a leftover background command from another package test.
+      - name: Verify isolated timeout-sensitive tests
+        if: steps.metadata.outputs.already_released != 'true'
+        run: |
+          go test ./sdk/cliproxy/auth \
+            -run '^TestIssue7720_MidStreamPlainCancelDoesNotRecordFailure$' \
+            -count=5
+          go test ./internal/store \
+            -run '^TestGitFastForwardPreflightsDirectoryConflictBeforeChangingConfig$' \
+            -count=1 -timeout=60s
 
       # Run the repository suite on the committed fixture snapshot,
       # then validate and render the current catalogs that ship in the binary.
