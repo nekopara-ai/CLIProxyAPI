@@ -81,7 +81,18 @@ func (e *CodexExecutor) resolveGPTImage2BaseModel() string {
 	return resolveCodexGPTImage2BaseModel(e.cfg)
 }
 
+func newCodexImageGenerationDisabledError() error {
+	return &cliproxyauth.Error{
+		Code:       cliproxyauth.ErrorCodeImageGenerationDisabled,
+		Message:    "image generation is disabled for this credential",
+		HTTPStatus: http.StatusNotFound,
+	}
+}
+
 func (e *CodexExecutor) executeOpenAIImage(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (resp cliproxyexecutor.Response, err error) {
+	if mode, ok := helps.ResolveCodexCredentialDisableImageGenerationMode(e.cfg, auth); ok && mode == config.DisableImageGenerationAll {
+		return resp, newCodexImageGenerationDisabledError()
+	}
 	ctx = cliproxyauth.WithCodexClientRequest(ctx, true)
 	apiKey, baseURL := codexCredsForRequest(ctx, auth)
 	if errSIWC := ensureCodexSIWCCredentialsForRequest(ctx, auth, apiKey); errSIWC != nil {
@@ -112,16 +123,15 @@ func (e *CodexExecutor) executeOpenAIImage(ctx context.Context, auth *cliproxyau
 	url := strings.TrimSuffix(baseURL, "/") + "/responses"
 	payloadOpts := opts
 	payloadOpts.SourceFormat = sdktranslator.FromString(codexOpenAIImageSourceFormat)
-	ctx = helps.WithPayloadFinalizer(ctx, helps.NewPayloadFinalizer(helps.ConfigForAuth(e.cfg, auth), e.Identifier(), mainModel, "codex", "", prepared.Body, req, payloadOpts))
-	httpReq, body, identityState, errCache := e.cacheHelperIdentityDoc(ctx, sdktranslator.FromString(codexOpenAIImageSourceFormat), url, auth, req, req.Payload, doc, opts.Headers)
+	ctx = helps.WithPayloadFinalizer(ctx, helps.NewPayloadFinalizer(e.cfg, e.Identifier(), mainModel, "codex", "", prepared.Body, req, payloadOpts, auth))
+	httpReq, body, errCache := e.cacheHelperDoc(ctx, sdktranslator.FromString(codexOpenAIImageSourceFormat), url, req, doc, auth, opts.Headers)
 	if errCache != nil {
 		return resp, errCache
 	}
 	reporter.SetTranslatedReasoningEffort(body, "codex")
 	prepareHeaders := func(request *http.Request) {
 		applyCodexHeaders(request, auth, apiKey, true, e.cfg, opts.Headers)
-		applyModelHeaderOverrides(request.Header, mainModel, codexOverrideIdentity{cfg: e.cfg, auth: auth})
-		applyCodexIdentityConfuseHeaders(request.Header, &identityState)
+		applyModelHeaderOverrides(request.Header, mainModel)
 		alignCodexContentEncoding(request)
 	}
 	prepareHeaders(httpReq)
@@ -147,8 +157,6 @@ func (e *CodexExecutor) executeOpenAIImage(ctx context.Context, auth *cliproxyau
 		helps.RecordAPIResponseError(ctx, e.cfg, errRead)
 		return resp, errRead
 	}
-	data = applyCodexIdentityConfuseResponsePayload(data, identityState)
-	helps.AppendAPIResponseChunk(ctx, e.cfg, data)
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
 		helps.LogWithRequestID(ctx).Debugf("request error, error status: %d, error message: %s", httpResp.StatusCode, helps.SummarizeErrorBody(httpResp.Header.Get("Content-Type"), data))
 		err = newCodexStatusErrWithHeadersAndCooling(httpResp.StatusCode, httpResp.Header, data, e.modelLevelCooling())
@@ -195,6 +203,9 @@ func (e *CodexExecutor) executeOpenAIImage(ctx context.Context, auth *cliproxyau
 }
 
 func (e *CodexExecutor) executeOpenAIImageStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (_ *cliproxyexecutor.StreamResult, err error) {
+	if mode, ok := helps.ResolveCodexCredentialDisableImageGenerationMode(e.cfg, auth); ok && mode == config.DisableImageGenerationAll {
+		return nil, newCodexImageGenerationDisabledError()
+	}
 	ctx = cliproxyauth.WithCodexClientRequest(ctx, true)
 	apiKey, baseURL := codexCredsForRequest(ctx, auth)
 	if errSIWC := ensureCodexSIWCCredentialsForRequest(ctx, auth, apiKey); errSIWC != nil {
@@ -225,16 +236,15 @@ func (e *CodexExecutor) executeOpenAIImageStream(ctx context.Context, auth *clip
 	url := strings.TrimSuffix(baseURL, "/") + "/responses"
 	payloadOpts := opts
 	payloadOpts.SourceFormat = sdktranslator.FromString(codexOpenAIImageSourceFormat)
-	ctx = helps.WithPayloadFinalizer(ctx, helps.NewPayloadFinalizer(helps.ConfigForAuth(e.cfg, auth), e.Identifier(), mainModel, "codex", "", prepared.Body, req, payloadOpts))
-	httpReq, body, identityState, errCache := e.cacheHelperIdentityDoc(ctx, sdktranslator.FromString(codexOpenAIImageSourceFormat), url, auth, req, req.Payload, doc, opts.Headers)
+	ctx = helps.WithPayloadFinalizer(ctx, helps.NewPayloadFinalizer(e.cfg, e.Identifier(), mainModel, "codex", "", prepared.Body, req, payloadOpts, auth))
+	httpReq, body, errCache := e.cacheHelperDoc(ctx, sdktranslator.FromString(codexOpenAIImageSourceFormat), url, req, doc, auth, opts.Headers)
 	if errCache != nil {
 		return nil, errCache
 	}
 	reporter.SetTranslatedReasoningEffort(body, "codex")
 	prepareHeaders := func(request *http.Request) {
 		applyCodexHeaders(request, auth, apiKey, true, e.cfg, opts.Headers)
-		applyModelHeaderOverrides(request.Header, mainModel, codexOverrideIdentity{cfg: e.cfg, auth: auth})
-		applyCodexIdentityConfuseHeaders(request.Header, &identityState)
+		applyModelHeaderOverrides(request.Header, mainModel)
 		alignCodexContentEncoding(request)
 	}
 	prepareHeaders(httpReq)
@@ -258,8 +268,6 @@ func (e *CodexExecutor) executeOpenAIImageStream(ctx context.Context, auth *clip
 			helps.RecordAPIResponseError(ctx, e.cfg, errRead)
 			return nil, errRead
 		}
-		data = applyCodexIdentityConfuseResponsePayload(data, identityState)
-		helps.AppendAPIResponseChunk(ctx, e.cfg, data)
 		helps.LogWithRequestID(ctx).Debugf("request error, error status: %d, error message: %s", httpResp.StatusCode, helps.SummarizeErrorBody(httpResp.Header.Get("Content-Type"), data))
 		err = newCodexStatusErrWithHeadersAndCooling(httpResp.StatusCode, httpResp.Header, data, e.modelLevelCooling())
 		return nil, err
@@ -296,7 +304,7 @@ func (e *CodexExecutor) executeOpenAIImageStream(ctx context.Context, auth *clip
 		outputItemsByIndex := make(map[int64][]byte)
 		var outputItemsFallback [][]byte
 		for scanner.Scan() {
-			line := applyCodexIdentityConfuseResponsePayload(scanner.Bytes(), identityState)
+			line := scanner.Bytes()
 			helps.AppendAPIResponseChunk(ctx, e.cfg, line)
 			if !bytes.HasPrefix(line, dataTag) {
 				continue
@@ -366,14 +374,13 @@ func (e *CodexExecutor) executeDirectOpenAIImage(ctx context.Context, auth *clip
 	reporter.SetTranslatedReasoningEffort(body, "openai")
 
 	url := strings.TrimSuffix(baseURL, "/") + endpointPath
-	var identityState codexIdentityConfuseState
-	httpReq, body, identityState, errCache := e.cacheHelper(ctx, sdktranslator.FromString(codexOpenAIImageSourceFormat), url, auth, req, req.Payload, body, opts.Headers)
+	httpReq, body, errCache := e.cacheHelper(ctx, sdktranslator.FromString(codexOpenAIImageSourceFormat), url, req, body, auth, opts.Headers)
 	if errCache != nil {
 		return resp, errCache
 	}
 	payloadOpts := opts
 	payloadOpts.SourceFormat = sdktranslator.FromString(codexOpenAIImageSourceFormat)
-	body, contentType, errPrepare = helps.ApplyMediaPayloadConfig(helps.ConfigForAuth(e.cfg, auth), e.Identifier(), model, "openai", body, contentType, req, payloadOpts)
+	body, contentType, errPrepare = helps.ApplyMediaPayloadConfig(e.cfg, e.Identifier(), model, "openai", body, contentType, req, payloadOpts)
 	if errPrepare != nil {
 		return resp, errPrepare
 	}
@@ -383,11 +390,10 @@ func (e *CodexExecutor) executeDirectOpenAIImage(ctx context.Context, auth *clip
 	httpReq.Header.Del("Content-Encoding")
 	prepareHeaders := func(request *http.Request) {
 		applyCodexDirectImageHeaders(request, auth, apiKey, false, e.cfg, opts.Headers)
-		applyModelHeaderOverrides(request.Header, model, codexOverrideIdentity{cfg: e.cfg, auth: auth})
+		applyModelHeaderOverrides(request.Header, model)
 		if contentType != "" {
 			request.Header.Set("Content-Type", contentType)
 		}
-		applyCodexIdentityConfuseHeaders(request.Header, &identityState)
 		alignCodexContentEncoding(request)
 	}
 	prepareHeaders(httpReq)
@@ -413,8 +419,6 @@ func (e *CodexExecutor) executeDirectOpenAIImage(ctx context.Context, auth *clip
 		helps.RecordAPIResponseError(ctx, e.cfg, errRead)
 		return resp, errRead
 	}
-	data = applyCodexIdentityConfuseResponsePayload(data, identityState)
-	helps.AppendAPIResponseChunk(ctx, e.cfg, data)
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
 		helps.LogWithRequestID(ctx).Debugf("request error, error status: %d, error message: %s", httpResp.StatusCode, helps.SummarizeErrorBody(httpResp.Header.Get("Content-Type"), data))
 		err = newCodexStatusErrWithHeadersAndCooling(httpResp.StatusCode, httpResp.Header, data, e.modelLevelCooling())
@@ -443,14 +447,13 @@ func (e *CodexExecutor) executeDirectOpenAIImageStream(ctx context.Context, auth
 	reporter.SetTranslatedReasoningEffort(body, "openai")
 
 	url := strings.TrimSuffix(baseURL, "/") + endpointPath
-	var identityState codexIdentityConfuseState
-	httpReq, body, identityState, errCache := e.cacheHelper(ctx, sdktranslator.FromString(codexOpenAIImageSourceFormat), url, auth, req, req.Payload, body, opts.Headers)
+	httpReq, body, errCache := e.cacheHelper(ctx, sdktranslator.FromString(codexOpenAIImageSourceFormat), url, req, body, auth, opts.Headers)
 	if errCache != nil {
 		return nil, errCache
 	}
 	payloadOpts := opts
 	payloadOpts.SourceFormat = sdktranslator.FromString(codexOpenAIImageSourceFormat)
-	body, contentType, errPrepare = helps.ApplyMediaPayloadConfig(helps.ConfigForAuth(e.cfg, auth), e.Identifier(), model, "openai", body, contentType, req, payloadOpts)
+	body, contentType, errPrepare = helps.ApplyMediaPayloadConfig(e.cfg, e.Identifier(), model, "openai", body, contentType, req, payloadOpts)
 	if errPrepare != nil {
 		return nil, errPrepare
 	}
@@ -460,11 +463,10 @@ func (e *CodexExecutor) executeDirectOpenAIImageStream(ctx context.Context, auth
 	httpReq.Header.Del("Content-Encoding")
 	prepareHeaders := func(request *http.Request) {
 		applyCodexDirectImageHeaders(request, auth, apiKey, true, e.cfg, opts.Headers)
-		applyModelHeaderOverrides(request.Header, model, codexOverrideIdentity{cfg: e.cfg, auth: auth})
+		applyModelHeaderOverrides(request.Header, model)
 		if contentType != "" {
 			request.Header.Set("Content-Type", contentType)
 		}
-		applyCodexIdentityConfuseHeaders(request.Header, &identityState)
 		alignCodexContentEncoding(request)
 	}
 	prepareHeaders(httpReq)
@@ -488,8 +490,6 @@ func (e *CodexExecutor) executeDirectOpenAIImageStream(ctx context.Context, auth
 			helps.RecordAPIResponseError(ctx, e.cfg, errRead)
 			return nil, errRead
 		}
-		data = applyCodexIdentityConfuseResponsePayload(data, identityState)
-		helps.AppendAPIResponseChunk(ctx, e.cfg, data)
 		helps.LogWithRequestID(ctx).Debugf("request error, error status: %d, error message: %s", httpResp.StatusCode, helps.SummarizeErrorBody(httpResp.Header.Get("Content-Type"), data))
 		err = newCodexStatusErrWithHeadersAndCooling(httpResp.StatusCode, httpResp.Header, data, e.modelLevelCooling())
 		return nil, err
@@ -515,7 +515,6 @@ func (e *CodexExecutor) executeDirectOpenAIImageStream(ctx context.Context, auth
 			n, errRead := httpResp.Body.Read(buffer)
 			if n > 0 {
 				chunk := bytes.Clone(buffer[:n])
-				chunk = applyCodexIdentityConfuseResponsePayload(chunk, identityState)
 				helps.AppendAPIResponseChunk(ctx, e.cfg, chunk)
 				usageObserver.Feed(chunk)
 				select {

@@ -3,7 +3,6 @@ package executor
 import (
 	"bytes"
 	"context"
-
 	"fmt"
 	"net/http"
 	"strings"
@@ -16,7 +15,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
-
 	log "github.com/sirupsen/logrus"
 )
 
@@ -61,11 +59,10 @@ type codexWebsocketSession struct {
 	connMu sync.Mutex
 	// recoverTransport (under connMu): the current turn belongs to a downstream websocket,
 	// so a transport loss ends the turn but not the downstream socket.
-	recoverTransport bool
-	turnContext      context.Context // attempt context of the current downstream turn
-	conn             *websocket.Conn
-	connCloser       *websocketConnectionCloser
-
+	recoverTransport          bool
+	turnContext               context.Context // attempt context of the current turn
+	conn                      *websocket.Conn
+	connCloser                *websocketConnectionCloser
 	wsURL                     string
 	authID                    string
 	proxyURL                  string
@@ -87,8 +84,9 @@ type codexWebsocketSession struct {
 	terminalConn *websocket.Conn
 	terminalErr  error
 
-	responseStateConn   *websocket.Conn
-	terminalResponseIDs map[string]struct{}
+	responseStateConn *websocket.Conn
+	// Presence marks a terminal response; the value is its optional effort update.
+	terminalResponseIDs map[string]string
 	// activeResponseID is the newest response known to run, or to have run,
 	// on responseStateConn. The read loop sets it on response.created and on
 	// the terminal event of that same response, before the payload is
@@ -251,7 +249,7 @@ func (s *codexWebsocketSession) resetTerminalError(conn *websocket.Conn) {
 	s.terminalErr = nil
 	if s.responseStateConn != conn {
 		s.responseStateConn = conn
-		s.terminalResponseIDs = make(map[string]struct{})
+		s.terminalResponseIDs = make(map[string]string)
 	}
 	s.activeMu.Unlock()
 }
@@ -404,6 +402,33 @@ func sendTerminalWebsocketRead(ch chan<- codexWebsocketRead, done <-chan struct{
 	case <-done:
 	}
 	return invalidated
+}
+
+func (s *codexWebsocketSession) parentEffort(id string) string {
+	if s == nil || id == "" {
+		return ""
+	}
+	s.activeMu.Lock()
+	defer s.activeMu.Unlock()
+	return s.terminalResponseIDs[id]
+}
+
+func (s *codexWebsocketSession) inheritEffort(reporter *helps.UsageReporter, body []byte) string {
+	parent := strings.TrimSpace(ojson.GetBytesNoCopy(body, "previous_response_id").String())
+	return reporter.InheritCodexEffort(s.parentEffort(parent))
+}
+
+func (s *codexWebsocketSession) rememberEffort(payload []byte, update string) {
+	if s == nil || update == "" {
+		return
+	}
+	id := ojson.GetBytesNoCopy(payload, "response.id").String()
+	s.activeMu.Lock()
+	// Only the read loop can mark a response terminal. Do not retain the event buffer.
+	if _, terminal := s.terminalResponseIDs[id]; terminal {
+		s.terminalResponseIDs[strings.Clone(id)] = update
+	}
+	s.activeMu.Unlock()
 }
 
 func (s *codexWebsocketSession) configureConn(conn *websocket.Conn) {
@@ -621,8 +646,7 @@ func detachMismatchedWebsocketSessionConn(sess *codexWebsocketSession, authID st
 	sess.connMu.Lock()
 	defer sess.connMu.Unlock()
 	conn := sess.conn
-	targetMatches := websocketSessionTargetMatches(sess, authID, wsURL, proxyURL, useSIWC...)
-	if conn == nil || targetMatches {
+	if conn == nil || websocketSessionTargetMatches(sess, authID, wsURL, proxyURL, useSIWC...) {
 		return nil, nil, "", "", nil
 	}
 
@@ -824,8 +848,7 @@ func (e *CodexWebsocketsExecutor) ensureUpstreamConnWithSIWC(ctx context.Context
 	proxyURL := executionProxyURL(ctx, sess.effectiveConfig(authID, e.cfg), auth)
 	if staleConn, staleCloser, staleAuthID, staleWSURL, staleLifecycle := detachMismatchedWebsocketSessionConn(sess, authID, wsURL, proxyURL, useSIWC); staleConn != nil {
 		staleLastEvent := sess.getLastEventType(staleConn)
-		reason := "target_changed"
-		logCodexWebsocketDisconnectedWithLastEvent(sess, sess.sessionID, staleAuthID, staleWSURL, reason, staleLastEvent, nil)
+		logCodexWebsocketDisconnectedWithLastEvent(sess, sess.sessionID, staleAuthID, staleWSURL, "target_changed", staleLastEvent, nil)
 		if staleCloser != nil {
 			if errClose := staleCloser.Close(); errClose != nil {
 				log.Errorf("codex websockets executor: close stale websocket error: %v", errClose)
@@ -1044,7 +1067,7 @@ func (e *CodexWebsocketsExecutor) readUpstreamLoop(sess *codexWebsocketSession, 
 						if terminalID != "" && effectiveEventType != "error" {
 							// Match the pre-existing terminal-ID recording,
 							// which never covered error events.
-							sess.terminalResponseIDs[terminalID] = struct{}{}
+							sess.terminalResponseIDs[terminalID] = ""
 						}
 						if runningActive && terminalID != "" && sess.activeResponseID == terminalID {
 							sess.activeResponseTerminal = true
@@ -1131,9 +1154,8 @@ func (e *CodexWebsocketsExecutor) invalidateUpstreamConnWithNotify(sess *codexWe
 		}
 	}
 	if lifecycle != nil {
-		if owner, ok := lifecycle.(interface{ EndWebsocketTurn(context.Context, string) }); ok && err != nil && turnContext != nil {
-			// Preserve the active turn's attempt context so bootstrap handoff and error
-			// delivery complete before the attempt releases, while still ending the selection.
+		if owner, ok := lifecycle.(interface{ EndWebsocketTurn(context.Context, string) }); ok && turnContext != nil && err != nil {
+			// The active turn's attempt must survive to deliver its result or error to the conductor and client.
 			owner.EndWebsocketTurn(turnContext, reason)
 		} else {
 			lifecycle.End(reason)

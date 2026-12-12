@@ -3,6 +3,7 @@ package models
 
 import (
 	"bytes"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -37,14 +38,15 @@ var (
 )
 
 var codexClientAllowedReasoningLevels = map[string]struct{}{
-	"none":    {},
-	"minimal": {},
-	"low":     {},
-	"medium":  {},
-	"high":    {},
-	"xhigh":   {},
-	"max":     {},
-	"ultra":   {},
+	"none":       {},
+	"minimal":    {},
+	"low":        {},
+	"medium":     {},
+	"high":       {},
+	"xhigh":      {},
+	"max":        {},
+	"ultra":      {},
+	"persistent": {},
 }
 
 var codexClientLegacyAllowedReasoningLevels = map[string]struct{}{
@@ -141,7 +143,7 @@ func buildCodexClientModelsWithToolCapabilities(models []map[string]any, provide
 			applyCodexClientMaxContextLengthOverride(entry, model)
 			applyCodexClientMaxTokens(entry, model)
 			if thinkingSupport := codexClientThinkingSupport(model); thinkingSupport != nil {
-				applyCodexClientThinkingMetadata(entry, id, thinkingSupport, clientVersion)
+				applyCodexClientThinkingMetadata(entry, thinkingSupport, clientVersion)
 			}
 			applyCodexClientProviderCapabilities(entry, id, providersForModel)
 			applyCodexClientSearchToolSupport(entry, id, true, searchToolProvidersForModel, toolSearchCapabilityForModel)
@@ -492,8 +494,18 @@ func applyCodexClientModelCapabilities(entry map[string]any, id, metadataID stri
 		hasThinkingConstraint = true
 	}
 	if hasThinkingConstraint && constrainedThinking != nil {
-		applyCodexClientThinkingMetadata(entry, id, constrainedThinking, clientVersion)
+		applyCodexClientThinkingMetadata(entry, constrainedThinking, clientVersion)
+		return
 	}
+	// Preserve native template effort descriptions, but only advertise declared modes.
+	if info == nil || info.Thinking == nil {
+		info = registry.LookupStaticModelInfo(metadataID)
+	}
+	var modes []string
+	if info != nil && info.Thinking != nil {
+		modes = info.Thinking.Modes
+	}
+	applyCodexClientModes(entry, modes)
 }
 
 func intersectThinkingSupport(a, b *registry.ThinkingSupport) *registry.ThinkingSupport {
@@ -518,6 +530,7 @@ func intersectThinkingSupport(a, b *registry.ThinkingSupport) *registry.Thinking
 		ZeroAllowed:    a.ZeroAllowed && b.ZeroAllowed,
 		DynamicAllowed: a.DynamicAllowed && b.DynamicAllowed,
 		Levels:         levels,
+		Modes:          intersectStringSlices(a.Modes, b.Modes),
 	}
 }
 
@@ -703,7 +716,7 @@ func applyCodexClientModelMetadata(entry map[string]any, id string, model map[st
 			applyCodexClientInputModalitiesMetadata(entry, info.SupportedInputModalities)
 		}
 	}
-	applyCodexClientThinkingMetadata(entry, id, thinkingSupport, clientVersion)
+	applyCodexClientThinkingMetadata(entry, thinkingSupport, clientVersion)
 
 	if maxContextWindow := intModelValue(model, "max_context_length"); maxContextWindow > 0 {
 		contextWindow = maxContextWindow
@@ -829,17 +842,25 @@ func hasImageModality(modalities []any) bool {
 	return false
 }
 
-func applyCodexClientThinkingMetadata(entry map[string]any, modelID string, thinking *registry.ThinkingSupport, clientVersion string) {
+func applyCodexClientThinkingMetadata(entry map[string]any, thinking *registry.ThinkingSupport, clientVersion string) {
 	if thinking == nil {
+		// The fallback template is shared with models that have no mode support.
+		applyCodexClientModes(entry, nil)
 		return
 	}
 
 	levels := make([]any, 0, len(thinking.Levels))
+	modes := thinking.Modes
 	defaultLevel := ""
 	firstLevel := ""
 	for _, rawLevel := range thinking.Levels {
 		level := normalizeCodexClientReasoningLevel(rawLevel, clientVersion)
-		if level == "" {
+		if level == "ultra" {
+			// Older configurations listed Ultra alongside ordinary levels.
+			modes = append(slices.Clip(modes), level)
+			continue
+		}
+		if level == "" || level == "persistent" {
 			continue
 		}
 		if firstLevel == "" {
@@ -850,7 +871,7 @@ func applyCodexClientThinkingMetadata(entry map[string]any, modelID string, thin
 		}
 		levels = append(levels, map[string]any{
 			"effort":      level,
-			"description": codexClientReasoningDescriptionForModel(modelID, level),
+			"description": codexClientReasoningDescription(level),
 		})
 	}
 	if len(levels) == 0 {
@@ -861,54 +882,40 @@ func applyCodexClientThinkingMetadata(entry map[string]any, modelID string, thin
 	if defaultLevel == "" {
 		defaultLevel = firstLevel
 	}
-	if isDeepSeekV4ClientModel(modelID) && hasCodexClientReasoningLevel(levels, "high") {
-		defaultLevel = "high"
-	}
 
 	entry["supported_reasoning_levels"] = levels
 	entry["default_reasoning_level"] = defaultLevel
+	applyCodexClientModes(entry, modes)
 }
 
-func hasCodexClientReasoningLevel(levels []any, target string) bool {
-	for _, rawLevel := range levels {
-		level, ok := rawLevel.(map[string]any)
-		if ok && strings.EqualFold(stringModelValue(level, "effort"), target) {
-			return true
+// Modes are picker options, never defaults or substitutes for a model's native levels.
+func applyCodexClientModes(entry map[string]any, modes []string) {
+	raw, ok := entry["supported_reasoning_levels"].([]any)
+	if !ok {
+		return
+	}
+	declared := make(map[string]bool, len(modes))
+	for _, mode := range modes {
+		declared[strings.ToLower(strings.TrimSpace(mode))] = true
+	}
+	levels := raw[:0]
+	for _, item := range raw {
+		preset, _ := item.(map[string]any)
+		effort := strings.ToLower(strings.TrimSpace(stringModelValue(preset, "effort")))
+		if effort == "ultra" || effort == "persistent" {
+			if !declared[effort] {
+				continue
+			}
+			delete(declared, effort)
+		}
+		levels = append(levels, item)
+	}
+	for _, mode := range []string{"ultra", "persistent"} {
+		if declared[mode] && len(levels) > 0 {
+			levels = append(levels, map[string]any{"effort": mode, "description": codexClientReasoningDescription(mode)})
 		}
 	}
-	return false
-}
-
-func isDeepSeekV4ClientModel(modelID string) bool {
-	model := strings.ToLower(strings.TrimSpace(modelID))
-	return model == "deepseek-flash" ||
-		strings.Contains(model, "deepseek-latest") ||
-		strings.Contains(model, "deepseek-v4") ||
-		strings.Contains(model, "deepseek_v4")
-}
-
-func codexClientReasoningDescriptionForModel(modelID, level string) string {
-	if !isDeepSeekV4ClientModel(modelID) {
-		return codexClientReasoningDescription(level)
-	}
-	switch level {
-	case "none":
-		return "Disables DeepSeek thinking mode"
-	case "minimal":
-		return "Mapped to DeepSeek low reasoning"
-	case "low":
-		return "DeepSeek native low reasoning"
-	case "medium", "xhigh":
-		return "Mapped to DeepSeek high reasoning"
-	case "high":
-		return "DeepSeek native high reasoning"
-	case "max":
-		return "DeepSeek native max reasoning"
-	case "ultra":
-		return "Mapped to DeepSeek max reasoning"
-	default:
-		return level
-	}
+	entry["supported_reasoning_levels"] = levels
 }
 
 func sanitizeCodexClientReasoningMetadata(entry map[string]any, clientVersion string) {
@@ -928,6 +935,14 @@ func sanitizeCodexClientReasoningMetadata(entry map[string]any, clientVersion st
 		if level == "" {
 			continue
 		}
+		if level == "persistent" {
+			// Check the final messages after model overrides and compact fallback instructions.
+			messages, _ := entry["model_messages"].(map[string]any)
+			budget, _ := messages["persistent_turn_budget"].(map[string]any)
+			if stringModelValue(messages, "persistent_instructions") == "" || intModelValue(budget, "budget_seconds") <= 0 {
+				continue
+			}
+		}
 		clonedEntry := cloneCodexClientModelMap(levelEntry)
 		clonedEntry["effort"] = level
 		levels = append(levels, clonedEntry)
@@ -941,7 +956,7 @@ func sanitizeCodexClientReasoningMetadata(entry map[string]any, clientVersion st
 	}
 
 	defaultLevel := normalizeCodexClientReasoningLevel(stringModelValue(entry, "default_reasoning_level"), clientVersion)
-	if _, ok := allowedDefaults[defaultLevel]; !ok {
+	if _, ok := allowedDefaults[defaultLevel]; !ok || defaultLevel == "ultra" || defaultLevel == "persistent" {
 		defaultLevel = stringModelValue(levels[0].(map[string]any), "effort")
 	}
 
@@ -951,6 +966,12 @@ func sanitizeCodexClientReasoningMetadata(entry map[string]any, clientVersion st
 
 func normalizeCodexClientReasoningLevel(rawLevel string, clientVersion string) string {
 	level := strings.ToLower(strings.TrimSpace(rawLevel))
+	// Codex 0.177 introduced persistent_turn_budget in the model catalog.
+	if level == "persistent" {
+		if cmp, ok := compareDottedVersions(clientVersion, "0.177.0"); ok && cmp < 0 {
+			return ""
+		}
+	}
 	if !supportsExtendedReasoningLevels(clientVersion) {
 		if _, ok := codexClientLegacyAllowedReasoningLevels[level]; !ok {
 			return ""
@@ -1046,6 +1067,10 @@ func codexClientReasoningDescription(level string) string {
 		return "Extra high reasoning depth for complex problems"
 	case "max":
 		return "Maximum available reasoning depth for complex problems"
+	case "ultra":
+		return "Maximum reasoning with automatic task delegation"
+	case "persistent":
+		return "Keep working on long-running tasks"
 	default:
 		return level
 	}

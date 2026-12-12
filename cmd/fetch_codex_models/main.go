@@ -11,7 +11,7 @@
 //	--auths-dir       <path>  Directory containing auth JSON files (default: config auth-dir)
 //	--config          <path>  Config file path                 (default: "config.yaml")
 //	--output          <path>  Output JSON file path             (default: "codex_client_models.json")
-//	--client-version <ver>   Codex client_version query value  (default: "0.153.4")
+//	--client-version <ver>   Codex client_version query value  (default: "0.154.0")
 //	--pretty                 Pretty-print the output JSON      (default: true)
 package main
 
@@ -32,7 +32,6 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	codexauth "github.com/router-for-me/CLIProxyAPI/v8/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v8/internal/constant"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 	sdkauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/auth"
@@ -44,16 +43,15 @@ import (
 const (
 	codexModelsBaseURL           = "https://chatgpt.com/backend-api/codex"
 	codexModelsPath              = "/models"
-	defaultClientVersion         = constant.CodexClientVersion
-	defaultCodexOriginator       = constant.CodexOriginator
+	defaultClientVersion         = "0.177.1"
+	defaultCodexUserAgent        = "codex_cli_rs/0.177.1 (Mac OS 26.3.1; arm64) iTerm.app/3.6.9"
+	defaultCodexOriginator       = "codex_cli_rs"
 	accessTokenRefreshLeeway     = 30 * time.Second
 	baselineModelSlug            = "gpt-5.5"
 	baselineModelVisibility      = "list"
 	baselineMinimalClientVersion = "0.124.0"
 	baselinePriorityServiceTier  = "priority"
 )
-
-var defaultCodexUserAgent = constant.CodexUserAgent
 
 func init() {
 	logging.SetupBaseLogger()
@@ -279,11 +277,7 @@ func fetchModels(ctx context.Context, auth *coreauth.Auth, accessToken, clientVe
 
 	httpClient := &http.Client{}
 	if auth != nil {
-		transport, _, errProxy := proxyutil.BuildHTTPTransport(auth.ProxyURL)
-		if errProxy != nil {
-			return nil, 0, fmt.Errorf("invalid proxy %q: %w", proxyutil.Redact(auth.ProxyURL), errProxy)
-		}
-		if transport != nil {
+		if transport, _, errProxy := proxyutil.BuildHTTPTransport(auth.ProxyURL); errProxy == nil && transport != nil {
 			httpClient.Transport = transport
 		}
 	}
