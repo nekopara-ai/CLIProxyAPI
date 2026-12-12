@@ -637,21 +637,6 @@ func (h *Host) HasRequestInterceptors() bool {
 	return false
 }
 
-func (h *Host) HasResponseInterceptors() bool {
-	if h == nil {
-		return false
-	}
-	for _, record := range h.activeRecords() {
-		if h.isPluginFused(record.id) {
-			continue
-		}
-		if record.plugin.Capabilities.ResponseInterceptor != nil {
-			return true
-		}
-	}
-	return false
-}
-
 func recordHasRequestInterceptor(record capabilityRecord) bool {
 	caps := record.plugin.Capabilities
 	if caps.RequestInterceptor != nil {

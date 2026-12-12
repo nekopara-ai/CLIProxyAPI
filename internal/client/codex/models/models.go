@@ -143,7 +143,7 @@ func buildCodexClientModelsWithToolCapabilities(models []map[string]any, provide
 			applyCodexClientMaxContextLengthOverride(entry, model)
 			applyCodexClientMaxTokens(entry, model)
 			if thinkingSupport := codexClientThinkingSupport(model); thinkingSupport != nil {
-				applyCodexClientThinkingMetadata(entry, thinkingSupport, clientVersion)
+				applyCodexClientThinkingMetadata(entry, id, thinkingSupport, clientVersion)
 			}
 			applyCodexClientProviderCapabilities(entry, id, providersForModel)
 			applyCodexClientSearchToolSupport(entry, id, true, searchToolProvidersForModel, toolSearchCapabilityForModel)
@@ -494,7 +494,7 @@ func applyCodexClientModelCapabilities(entry map[string]any, id, metadataID stri
 		hasThinkingConstraint = true
 	}
 	if hasThinkingConstraint && constrainedThinking != nil {
-		applyCodexClientThinkingMetadata(entry, constrainedThinking, clientVersion)
+		applyCodexClientThinkingMetadata(entry, id, constrainedThinking, clientVersion)
 		return
 	}
 	// Preserve native template effort descriptions, but only advertise declared modes.
@@ -505,7 +505,7 @@ func applyCodexClientModelCapabilities(entry map[string]any, id, metadataID stri
 	if info != nil && info.Thinking != nil {
 		modes = info.Thinking.Modes
 	}
-	applyCodexClientModes(entry, modes)
+	applyCodexClientModes(entry, id, modes)
 }
 
 func intersectThinkingSupport(a, b *registry.ThinkingSupport) *registry.ThinkingSupport {
@@ -716,7 +716,7 @@ func applyCodexClientModelMetadata(entry map[string]any, id string, model map[st
 			applyCodexClientInputModalitiesMetadata(entry, info.SupportedInputModalities)
 		}
 	}
-	applyCodexClientThinkingMetadata(entry, thinkingSupport, clientVersion)
+	applyCodexClientThinkingMetadata(entry, id, thinkingSupport, clientVersion)
 
 	if maxContextWindow := intModelValue(model, "max_context_length"); maxContextWindow > 0 {
 		contextWindow = maxContextWindow
@@ -842,10 +842,10 @@ func hasImageModality(modalities []any) bool {
 	return false
 }
 
-func applyCodexClientThinkingMetadata(entry map[string]any, thinking *registry.ThinkingSupport, clientVersion string) {
+func applyCodexClientThinkingMetadata(entry map[string]any, modelID string, thinking *registry.ThinkingSupport, clientVersion string) {
 	if thinking == nil {
 		// The fallback template is shared with models that have no mode support.
-		applyCodexClientModes(entry, nil)
+		applyCodexClientModes(entry, modelID, nil)
 		return
 	}
 
@@ -871,7 +871,7 @@ func applyCodexClientThinkingMetadata(entry map[string]any, thinking *registry.T
 		}
 		levels = append(levels, map[string]any{
 			"effort":      level,
-			"description": codexClientReasoningDescription(level),
+			"description": codexClientReasoningDescriptionForModel(modelID, level),
 		})
 	}
 	if len(levels) == 0 {
@@ -882,14 +882,59 @@ func applyCodexClientThinkingMetadata(entry map[string]any, thinking *registry.T
 	if defaultLevel == "" {
 		defaultLevel = firstLevel
 	}
+	if isDeepSeekV4ClientModel(modelID) && hasCodexClientReasoningLevel(levels, "high") {
+		defaultLevel = "high"
+	}
 
 	entry["supported_reasoning_levels"] = levels
 	entry["default_reasoning_level"] = defaultLevel
-	applyCodexClientModes(entry, modes)
+	applyCodexClientModes(entry, modelID, modes)
+}
+
+func hasCodexClientReasoningLevel(levels []any, target string) bool {
+	for _, rawLevel := range levels {
+		level, ok := rawLevel.(map[string]any)
+		if ok && strings.EqualFold(stringModelValue(level, "effort"), target) {
+			return true
+		}
+	}
+	return false
+}
+
+func isDeepSeekV4ClientModel(modelID string) bool {
+	model := strings.ToLower(strings.TrimSpace(modelID))
+	return model == "deepseek-flash" ||
+		strings.Contains(model, "deepseek-latest") ||
+		strings.Contains(model, "deepseek-v4") ||
+		strings.Contains(model, "deepseek_v4")
+}
+
+func codexClientReasoningDescriptionForModel(modelID, level string) string {
+	if !isDeepSeekV4ClientModel(modelID) {
+		return codexClientReasoningDescription(level)
+	}
+	switch level {
+	case "none":
+		return "Disables DeepSeek thinking mode"
+	case "minimal":
+		return "Mapped to DeepSeek low reasoning"
+	case "low":
+		return "DeepSeek native low reasoning"
+	case "medium", "xhigh":
+		return "Mapped to DeepSeek high reasoning"
+	case "high":
+		return "DeepSeek native high reasoning"
+	case "max":
+		return "DeepSeek native max reasoning"
+	case "ultra":
+		return "Mapped to DeepSeek max reasoning"
+	default:
+		return level
+	}
 }
 
 // Modes are picker options, never defaults or substitutes for a model's native levels.
-func applyCodexClientModes(entry map[string]any, modes []string) {
+func applyCodexClientModes(entry map[string]any, modelID string, modes []string) {
 	raw, ok := entry["supported_reasoning_levels"].([]any)
 	if !ok {
 		return
@@ -912,7 +957,7 @@ func applyCodexClientModes(entry map[string]any, modes []string) {
 	}
 	for _, mode := range []string{"ultra", "persistent"} {
 		if declared[mode] && len(levels) > 0 {
-			levels = append(levels, map[string]any{"effort": mode, "description": codexClientReasoningDescription(mode)})
+			levels = append(levels, map[string]any{"effort": mode, "description": codexClientReasoningDescriptionForModel(modelID, mode)})
 		}
 	}
 	entry["supported_reasoning_levels"] = levels

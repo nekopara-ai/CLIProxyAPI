@@ -451,6 +451,11 @@ func cloneByteSlices(src [][]byte) [][]byte {
 }
 
 func nextStreamChunk(ctx context.Context, pending *[]coreexecutor.StreamChunk, closed *bool, chunks <-chan coreexecutor.StreamChunk) (coreexecutor.StreamChunk, bool, bool) {
+	// A canceled request must not emit another frame. Check first because select
+	// otherwise chooses arbitrarily when both cancellation and a frame are ready.
+	if ctx != nil && ctx.Err() != nil {
+		return coreexecutor.StreamChunk{}, false, true
+	}
 	if pending != nil && len(*pending) > 0 {
 		chunk := (*pending)[0]
 		(*pending)[0] = coreexecutor.StreamChunk{}

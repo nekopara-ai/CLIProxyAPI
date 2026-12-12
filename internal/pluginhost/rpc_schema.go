@@ -42,6 +42,7 @@ type rpcCapabilities struct {
 	RequestInterceptor                       bool                         `json:"request_interceptor"`
 	RequestInterceptorOmitBodyBefore         bool                         `json:"request_interceptor_omit_body_before,omitempty"`
 	RequestInterceptorOmitBodyAfter          bool                         `json:"request_interceptor_omit_body_after,omitempty"`
+	RequestInterceptorOmitBody               bool                         `json:"request_interceptor_omit_body,omitempty"`
 	RequestBodyPatcherBefore                 bool                         `json:"request_body_patcher_before,omitempty"`
 	RequestBodyPatcherAfter                  bool                         `json:"request_body_patcher_after,omitempty"`
 	RequestInterceptorPatchBodyBefore        bool                         `json:"request_interceptor_patch_body_before,omitempty"`
