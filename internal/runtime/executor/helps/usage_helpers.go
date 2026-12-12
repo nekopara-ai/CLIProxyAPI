@@ -460,6 +460,12 @@ func (r *UsageReporter) SetTranslatedRequestMetadata(payload []byte, format stri
 func (r *UsageReporter) SetCodexWebsocketMetadata(payload []byte) {
 	r.reasoning, r.reasoningUpdated = thinking.ExtractCodexUsageEffort(payload)
 	r.effectiveServiceTier = extractEffectiveServiceTier(payload)
+	if r.provider == "codex" && ojson.ValidBytes(payload) {
+		request := ojson.ParseBytes(payload)
+		if request.IsObject() && !request.Get("service_tier").Exists() {
+			r.effectiveServiceTier = usage.AutoServiceTier
+		}
+	}
 }
 
 // InheritCodexEffort applies and returns only an explicit update, never a baseline.
