@@ -2,7 +2,7 @@ package constant
 
 const (
 	// CodexClientVersion is the version used by the default Codex device identity.
-	CodexClientVersion = "0.155.0"
+	CodexClientVersion = "0.177.3"
 	// CodexOriginator identifies the default Codex CLI client.
 	CodexOriginator = "codex_cli_rs"
 )
