@@ -553,7 +553,9 @@ func TestNewLifetimePreservesClusterFailoverState(t *testing.T) {
 func TestEnsureClientsWaitsForPreviousTargetClose(t *testing.T) {
 	client := New(config.HomeConfig{Enabled: true, Host: "next.example.com", Port: 8327})
 	closing := make(chan struct{})
+	client.mu.Lock()
 	client.closing = closing
+	client.mu.Unlock()
 	done := make(chan error, 1)
 	go func() {
 		done <- client.ensureClients()

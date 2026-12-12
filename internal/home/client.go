@@ -598,6 +598,13 @@ func (c *Client) redisOptionsSnapshotLocked(addr string) (*redis.Options, config
 		DialerRetries:         1,
 		ContextTimeoutEnabled: true,
 	}
+	// Home uses the RESP2 protocol, so maintenance notifications are not
+	// available. Disable them explicitly to avoid synchronous endpoint detection
+	// (including DNS resolution) during client construction.
+	options.MaintNotificationsConfig = &maintnotifications.Config{
+		Mode:         maintnotifications.ModeDisabled,
+		EndpointType: maintnotifications.EndpointTypeInternalIP,
+	}
 	return options, tlsSettings
 }
 
