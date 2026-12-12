@@ -1562,6 +1562,23 @@ func parseRetryAfterHeader(headers http.Header, now time.Time) *time.Duration {
 	if headers == nil {
 		return nil
 	}
+	// Codex overload frames expose a millisecond extension alongside the
+	// standard seconds field. Use the more precise value when it is valid and
+	// retain the standard Retry-After fallback for malformed or absent values.
+	if raw := strings.TrimSpace(headers.Get("Retry-After-Ms")); raw != "" {
+		if millis, errParse := strconv.ParseInt(raw, 10, 64); errParse == nil && millis >= 0 {
+			if millis > int64(math.MaxInt64)/int64(time.Millisecond) {
+				delay := time.Duration(math.MaxInt64)
+				return &delay
+			}
+			delay := time.Duration(millis) * time.Millisecond
+			return &delay
+		}
+		if millis, errParse := strconv.ParseFloat(raw, 64); errParse == nil && millis >= 0 {
+			delay := time.Duration(millis * float64(time.Millisecond))
+			return &delay
+		}
+	}
 	raw := strings.TrimSpace(headers.Get("Retry-After"))
 	if raw == "" {
 		return nil

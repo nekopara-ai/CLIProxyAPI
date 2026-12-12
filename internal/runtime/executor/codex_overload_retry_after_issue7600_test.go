@@ -151,6 +151,38 @@ func TestIssue7600CodexWebsocketOverloadExplicit503HonorsRetryAfter(t *testing.T
 	}
 }
 
+func TestIssue7600CodexOverloadPrefersRetryAfterMilliseconds(t *testing.T) {
+	payload := []byte(`{"type":"error","error":{"message":"Our servers are currently overloaded. Please try again later.","type":"service_unavailable_error","param":null,"code":"server_is_overloaded","headers":{"retry-after":"316","retry-after-ms":"316500"}},"sequence_number":3}`)
+
+	errWS, ok := parseCodexWebsocketErrorWithCooling(payload, false)
+	if !ok {
+		t.Fatal("parseCodexWebsocketErrorWithCooling returned ok=false")
+	}
+	assertIssue7600RetryAfter(t, errWS, 316500*time.Millisecond)
+
+	errHTTP := newCodexStatusErrWithHeadersAndCooling(http.StatusServiceUnavailable, parseCodexWebsocketErrorHeaders(payload), payload, false)
+	assertIssue7600RetryAfter(t, errHTTP, 316500*time.Millisecond)
+}
+
+func TestParseRetryAfterHeaderMillisFallback(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		name   string
+		header http.Header
+		want   time.Duration
+	}{
+		{name: "milliseconds win", header: http.Header{"Retry-After": {"60"}, "Retry-After-Ms": {"1500"}}, want: 1500 * time.Millisecond},
+		{name: "invalid milliseconds fall back", header: http.Header{"Retry-After": {"7"}, "Retry-After-Ms": {"invalid"}}, want: 7 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := parseRetryAfterHeader(tc.header, now)
+			if got == nil || *got != tc.want {
+				t.Fatalf("parseRetryAfterHeader() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestIssue7600CodexBootstrapOverloadPreservesRetryAfter(t *testing.T) {
 	_, terminalBody, ok := codexTerminalFailureErrWithCooling([]byte(issue7600CapturedOverload326), false)
 	if !ok {
