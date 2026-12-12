@@ -87,7 +87,6 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	helps.SetBoolIfDifferentDoc(doc, "stream", true)
 	_ = doc.Delete("prompt_cache_retention")
 	_ = doc.Delete("safety_identifier")
-	ensureWebSearchToolForHistoryDoc(doc, opts.Headers)
 	if !useSIWC {
 		normalizeCodexInstructionsDoc(doc, nativeRequest)
 		if helps.ResolveCodexDisableImageGenerationMode(e.cfg, auth) == config.DisableImageGenerationOff {
@@ -169,7 +168,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	if errValidate := helps.ValidateCodexEncryptedInput(upstreamBody); errValidate != nil {
 		return resp, errValidate
 	}
-	reporter.SetTranslatedReasoningEffort(clientBody, to.String())
+	reporter.SetCodexWebsocketMetadata(clientBody)
 	wsHeaders = applyCodexWebsocketHeaders(ctx, wsHeaders, auth, apiKey, e.cfg, nativeRequest, opts.Headers)
 	applyCodexRoutingHint(ctx, wsHeaders, auth, upstreamModel, upstreamBody, opts.Headers)
 	applyModelHeaderOverrides(wsHeaders, upstreamModel, codexOverrideIdentity{cfg: e.cfg, auth: auth})
@@ -296,7 +295,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 				previousConn, previousReadCh := conn, readCh
 				conn = connRetry
 				closer = closerRetry
-				reporter.SetCodexWebsocketMetadata(body)
+				reporter.SetCodexWebsocketMetadata(clientBody)
 				effortUpdate = sess.inheritEffort(reporter, body)
 				if errBind := sess.bindExecutionLifecycle(opts, conn, closer, req.Model); errBind != nil {
 					clearRetryActiveState(sess, previousConn, previousReadCh)
