@@ -180,6 +180,7 @@ func (m *Manager) setConfigSnapshotLocked(cfg *internalconfig.Config) bool {
 		m.homeSessionAliases.clear()
 	}
 	m.runtimeConfig.Store(cfg)
+	m.configureStandaloneCredentialConcurrency(cfg)
 	if skipAntigravityTOSRefreshEnabled(previousCfg) != skipAntigravityTOSRefreshEnabled(cfg) || antigravityRefreshSettings(previousCfg) != antigravityRefreshSettings(cfg) {
 		m.rescheduleAntigravityRefreshLoop()
 	}

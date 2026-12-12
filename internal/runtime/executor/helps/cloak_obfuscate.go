@@ -21,6 +21,22 @@ const zeroWidthSpace = "\u200B"
 // remains rejected by the upstream endpoint.
 const combiningGraphemeJoiner = "\u034F"
 
+// normalizeAntigravityObfuscationMarkers restores text produced by older
+// Antigravity rules so replacements can match it before another pass.
+func normalizeAntigravityObfuscationMarkers(text string) string {
+	return strings.NewReplacer(
+		zeroWidthSpace, "",
+		combiningGraphemeJoiner, "",
+	).Replace(text)
+}
+
+func sanitizeAntigravityMatcherText(matcher *SensitiveWordMatcher, text string) string {
+	if matcher == nil || text == "" {
+		return text
+	}
+	return matcher.obfuscateText(normalizeAntigravityObfuscationMarkers(text))
+}
+
 type sensitiveWordRule struct {
 	target        string
 	lowerTarget   string
@@ -546,6 +562,7 @@ func (m *SensitiveWordMatcher) obfuscateLiterals(text string) string {
 
 // obfuscateText replaces or obfuscates all sensitive words in the text.
 func (m *SensitiveWordMatcher) obfuscateText(text string) string {
+	text = normalizeAntigravityObfuscationMarkers(text)
 	if !m.hasRules() || text == "" {
 		return text
 	}
@@ -592,6 +609,7 @@ func (m *SensitiveWordMatcher) Matches(text string) bool {
 //     their replacement verbatim without re-scanning or triggering line deletion;
 //   - original lines containing an unreplaced sensitive-words match are dropped.
 func (m *SensitiveWordMatcher) SanitizeDevinText(text string) string {
+	text = normalizeAntigravityObfuscationMarkers(text)
 	if !m.hasRules() || text == "" {
 		return text
 	}
@@ -786,7 +804,8 @@ func ObfuscateSensitiveWordsInSystemInstruction(payload []byte, matcher *Sensiti
 	return doc.Bytes()
 }
 
-// ObfuscateSensitiveWordsInSystemInstructionDoc obfuscates sensitive words in an Antigravity system instruction in place on doc.
+// ObfuscateSensitiveWordsInSystemInstructionDoc obfuscates sensitive words in
+// Antigravity system instructions, including demoted system reminders, in place on doc.
 func ObfuscateSensitiveWordsInSystemInstructionDoc(doc *ojson.Doc, matcher *SensitiveWordMatcher) bool {
 	if !matcher.hasRules() || doc == nil || doc.Len() == 0 {
 		return false
@@ -800,7 +819,7 @@ func ObfuscateSensitiveWordsInSystemInstructionDoc(doc *ojson.Doc, matcher *Sens
 		}
 		if instruction.Type == ojson.String {
 			text := instruction.String()
-			if obfuscated := matcher.obfuscateText(text); obfuscated != text {
+			if obfuscated := sanitizeAntigravityMatcherText(matcher, text); obfuscated != text {
 				if errSet := doc.Set(path, obfuscated); errSet == nil {
 					modified = true
 				}
@@ -817,7 +836,7 @@ func ObfuscateSensitiveWordsInSystemInstructionDoc(doc *ojson.Doc, matcher *Sens
 				return true
 			}
 			text := part.Get("text").String()
-			if obfuscated := matcher.obfuscateText(text); obfuscated != text {
+			if obfuscated := sanitizeAntigravityMatcherText(matcher, text); obfuscated != text {
 				if errSet := doc.Set(path+".parts."+key.String()+".text", obfuscated); errSet == nil {
 					modified = true
 				}
@@ -825,7 +844,84 @@ func ObfuscateSensitiveWordsInSystemInstructionDoc(doc *ojson.Doc, matcher *Sens
 			return true
 		})
 	}
+	if obfuscateAntigravityDemotedSystemRemindersDoc(doc, matcher) {
+		modified = true
+	}
+	if obfuscateAntigravityToolMetadataDoc(doc, matcher) {
+		modified = true
+	}
 
+	return modified
+}
+
+func obfuscateAntigravityDemotedSystemRemindersDoc(doc *ojson.Doc, matcher *SensitiveWordMatcher) bool {
+	contents := doc.Get("request.contents")
+	if !contents.IsArray() {
+		return false
+	}
+	modified := false
+	contents.ForEach(func(contentKey, content ojson.Result) bool {
+		if content.Get("role").String() != "user" {
+			return true
+		}
+		parts := content.Get("parts")
+		if !parts.IsArray() {
+			return true
+		}
+		parts.ForEach(func(partKey, part ojson.Result) bool {
+			if part.Get("text").Type != ojson.String {
+				return true
+			}
+			text := part.Get("text").String()
+			trimmed := strings.TrimSpace(text)
+			if !strings.HasPrefix(trimmed, "<system-reminder>") || !strings.HasSuffix(trimmed, "</system-reminder>") {
+				return true
+			}
+			obfuscated := sanitizeAntigravityMatcherText(matcher, text)
+			if obfuscated != text {
+				path := "request.contents." + contentKey.String() + ".parts." + partKey.String() + ".text"
+				if errSet := doc.Set(path, obfuscated); errSet == nil {
+					modified = true
+				}
+			}
+			return true
+		})
+		return true
+	})
+	return modified
+}
+
+func obfuscateAntigravityToolMetadataDoc(doc *ojson.Doc, matcher *SensitiveWordMatcher) bool {
+	tools := doc.Get("request.tools")
+	if !tools.IsArray() {
+		return false
+	}
+	modified := false
+	tools.ForEach(func(toolKey, tool ojson.Result) bool {
+		declarations := tool.Get("functionDeclarations")
+		if !declarations.IsArray() {
+			return true
+		}
+		declarations.ForEach(func(declarationKey, declaration ojson.Result) bool {
+			for _, field := range []string{"description", "title"} {
+				text := declaration.Get(field)
+				if text.Type != ojson.String {
+					continue
+				}
+				original := text.String()
+				sanitized := sanitizeAntigravityMatcherText(matcher, original)
+				if sanitized == original {
+					continue
+				}
+				path := "request.tools." + toolKey.String() + ".functionDeclarations." + declarationKey.String() + "." + field
+				if errSet := doc.Set(path, sanitized); errSet == nil {
+					modified = true
+				}
+			}
+			return true
+		})
+		return true
+	})
 	return modified
 }
 

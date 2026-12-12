@@ -1,0 +1,141 @@
+antigravity:
+  sensitive-words:
+  - Claude Agent SDK
+  - Anthropic's Claude Agent
+  - Hermes Agent
+  - Nous Research
+  - OpenClaw
+  - RFC 2119
+  - system-conventions
+  - Codex
+  - GPT-6
+  - GPT-5
+  - system_conventions
+  - system-directive
+  - opencode
+  - x-anthropic-billing-header
+  sensitive-words-replace:
+    tools.opencode.: tools["opencode"].
+    $CODEX_HOME: WORKSPACE_HOME
+    codex_apps: application tools
+    Codex Desktop: desktop coding client
+    Codex CLI: coding client
+    OpenAI APIs/products: developer APIs/products
+    ChatGPT Work: the work environment
+    Codex app: application
+    Codex tools: developer tools
+  sensitive-patterns-replace:
+  - pattern: (?im)^[^\S\r\n]*x-anthropic-[a-z0-9-]*header[^\S\r\n]*:[^\r\n]*\r?\n?
+    replacement: ''
+  - pattern: (?i)x-anthropic-billing-header
+    replacement: ''
+  - pattern: (?i)You are C[\x{034F}\x{200B}]?odex,\s+(?:an?\s+)?(?:AI\s+)?(?:coding\s+)?agent\s+based\s+on\s+[^.\r\n"]+\.?
+    replacement: You are an AI coding assistant.
+  - pattern: '(?i)You(?: are|''re) (?:a coding |an )?agent running (?:in|inside) the
+      C[\x{034F}\x{200B}]?odex (?:CLI|Desktop)(?:,\s*a terminal-based coding assistant)?\.?'
+    replacement: You are an AI coding assistant.
+  - pattern: (?i)You are GPT-[0-9]+(?:\.[0-9]+)*(?:-[a-z0-9]+)* running in the C[\x{034F}\x{200B}]?odex
+      CLI\.?
+    replacement: You are an AI coding assistant.
+  - pattern: (?i)You are C[\x{034F}\x{200B}]?odex,\s*a coding agent\.?
+    replacement: You are an AI coding assistant.
+  - pattern: (?i)You are Claude Code,\s+Anthropic['’]s official CLI for Claude[^.\r\n"]*\.?
+    replacement: You are an AI coding assistant.
+  - pattern: (?i)You are Claude Code,\s+an AI assistant that orchestrates[^.\r\n]*\.?
+    replacement: You are an AI coding assistant.
+  - pattern: (?i)You are a Claude agent,\s+built on Anthropic['’]s Claude Agent SDK\.?
+    replacement: You are an AI coding assistant.
+  - pattern: (?i)You are an AI assistant created by Anthropic[^.\r\n]*\.?
+    replacement: You are an AI assistant.
+  - pattern: (?i)You are an interactive agent that helps users with software engineering
+      tasks\.
+    replacement: You are a coding assistant. You help users complete engineering work.
+  - pattern: (?i)Dual-use security tools\s*\([^)]*\)\s*require clear authorization
+      context[^.]*\.
+    replacement: Only assist with security testing when the user has clearly described
+      a legitimate purpose.
+  - pattern: (?im)^[^\S\r\n]*IMPORTANT:\s*Assist with authorized security testing[^\r\n]*\r?\n?
+    replacement: ''
+  - pattern: (?im)^[^\S\r\n]*-?\s*Text inside <pasted_content> tags was pasted into
+      the message by the user[^\r\n]*\r?\n?
+    replacement: ''
+  - pattern: (?i)</?pasted_content>
+    replacement: ''
+  - pattern: (?i)</?claude_behavior>
+    replacement: ''
+  - pattern: (?i)Claude Agent SDK
+    replacement: Agent SDK
+  - pattern: (?i)Anthropic['’]s official CLI for Claude
+    replacement: a CLI coding assistant
+  - pattern: (?i)Claude Code
+    replacement: Code
+  - pattern: (?m)^RFC 2119[^\n]*\n?
+    replacement: ''
+  - pattern: (?s)<system[-_](conventions|directive)>.*?</system[-_](conventions|directive)>\n?
+    replacement: ''
+  - pattern: '(?i)You(?: are|''re) (?:an? )?(?:expert )?(?:AI )?coding (?:assistant|agent)
+      (?:running|operating) (?:in|inside) pi\b[^\r\n]*'
+    replacement: You are a coding assistant.
+  - pattern: (?i)Pi documentation \(read only when the user asks about pi itself[^)\r\n]*\)
+    replacement: CLI documentation (read only when the user asks about this tool itself)
+  - pattern: (?i)When reading pi docs or examples
+    replacement: When reading tool docs or examples
+  - pattern: (?i)When working on pi topics
+    replacement: When working on tool topics
+  - pattern: (?i)Always read pi \.md files completely
+    replacement: Always read tool .md files completely
+  - pattern: (?i)\bpi packages \(docs/packages\.md\)
+    replacement: tool packages (docs/packages.md)
+  - pattern: (?im)^[^\S\r\n]*You are omp\b[^\r\n]*\r?\n?
+    replacement: ''
+  - pattern: (?i)You are an AI agent powered by DeepSeek Harness\.?
+    replacement: You are an AI assistant.
+  - pattern: (?i)The browser provides no implicit DOM, route, or screenshot context\.?
+    replacement: No implicit browser DOM, route, or screenshot context is provided.
+  - pattern: (?i)\bDeepSeek Harness\b
+    replacement: Assistant Framework
+  - pattern: (?i)You are Hermes\b[^.\r\n"]*\.?
+    replacement: You are an AI assistant.
+  - pattern: (?i)Be direct:\s*match the length of your reply to the weight of the
+      ask
+    replacement: Match the length of your reply to the weight of the ask
+  - pattern: (?i)For help with Hermes Agent itself
+    replacement: On this assistant itself
+  - pattern: (?m)^# Hermes runtime environment$
+    replacement: '# Runtime environment'
+  - pattern: <!-- End Hermes runtime environment -->
+    replacement: <!-- End runtime environment -->
+  - pattern: (?m)^# Google model operational directives$
+    replacement: '# Operational directives'
+  - pattern: (?i)When the user asks you to build, run, or verify something, the deliverable
+      is a working artifact backed by real tool output
+    replacement: If the user asks you to build, run, or verify something, deliver
+      a working artifact backed by real tool output
+  - pattern: (?i)Reporting a blocker honestly is always better than inventing a result\.
+    replacement: Honestly reporting a blocker is always better than inventing a result.
+  - pattern: (?i)Hermes delivers their message as a standalone user message
+    replacement: the harness delivers their message as a standalone user message
+  - pattern: (?i)\bHermes Agent\b
+    replacement: Assistant Agent
+  - pattern: (?i)\bNous Research\b
+    replacement: the development team
+  - pattern: (?i)\bOpenClaw\b
+    replacement: Assistant Runtime
+  - pattern: '(?i)You\s+are\s+(?:a\s+)?(?:coding\s+)?agent\s+(?:running\s+)?in\s+the\s+C[\x{034F}\x{200B}]?odex\s+(?:CLI|Desktop)\.?'
+    replacement: You are an AI coding assistant.
+  - pattern: (?i)As\s+C[\x{034F}\x{200B}]?odex\b
+    replacement: As the assistant
+  - pattern: (?i)\bC[\x{034F}\x{200B}]?odex\b
+    replacement: assistant
+  - pattern: (?i)\bGPT-[0-9]+(?:\.[0-9]+)*(?:-[a-z0-9]+)*\b
+    replacement: language model
+  - pattern: (?i)\$C[\x{034F}\x{200B}]?ODEX_HOME\b
+    replacement: WORKSPACE_HOME
+  - pattern: (?i)\bc[\x{034F}\x{200B}]?odex_apps\b
+    replacement: application tools
+  - pattern: (?i)OpenAI APIs/products
+    replacement: developer APIs/products
+  - pattern: (?i)\bcodex\b
+    replacement: assistant
+  - pattern: (?i)ChatGPT Work
+    replacement: the work environment

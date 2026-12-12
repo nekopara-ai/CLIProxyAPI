@@ -1,11 +1,16 @@
 package helps
 
 import (
+	"strings"
+
 	"github.com/MoeForge/moego/ojson"
 	translatorcommon "github.com/router-for-me/CLIProxyAPI/v8/internal/translator/common"
 )
 
-var emptyGeminiUserTurnJSON = []byte(`{"role":"user","parts":[{"text":""}]}`)
+var (
+	emptyGeminiUserTurnJSON        = []byte(`{"role":"user","parts":[{"text":""}]}`)
+	continuationGeminiUserTurnJSON = []byte(`{"role":"user","parts":[{"text":"Continue."}]}`)
+)
 
 // EnsureGeminiLeadingUserContent ensures that the contents array at the given path
 // starts with a user turn when sending to Gemini/Antigravity upstreams.
@@ -101,6 +106,30 @@ func EnsureGeminiTrailingUserContent(payload []byte, path string) []byte {
 // EnsureGeminiTrailingUserContentDoc ensures that the contents array at the given path
 // ends with a user turn in place on doc.
 func EnsureGeminiTrailingUserContentDoc(doc *ojson.Doc, path string) bool {
+	return ensureGeminiTrailingUserContentDocWithTurn(doc, path, emptyGeminiUserTurnJSON, false)
+}
+
+// EnsureGeminiTrailingContinuationUserContent ensures that the contents array at the given path
+// ends with a non-empty user continuation turn when sending to upstreams (such as Antigravity)
+// that treat empty-text-only user turns as absent and reject requests ending with a model turn.
+func EnsureGeminiTrailingContinuationUserContent(payload []byte, path string) []byte {
+	if len(payload) == 0 {
+		return payload
+	}
+	doc := ojson.NewDoc(payload)
+	if !EnsureGeminiTrailingContinuationUserContentDoc(doc, path) {
+		return payload
+	}
+	return doc.Bytes()
+}
+
+// EnsureGeminiTrailingContinuationUserContentDoc ensures that the contents array at the given path
+// ends with a non-empty user continuation turn in place on doc.
+func EnsureGeminiTrailingContinuationUserContentDoc(doc *ojson.Doc, path string) bool {
+	return ensureGeminiTrailingUserContentDocWithTurn(doc, path, continuationGeminiUserTurnJSON, true)
+}
+
+func ensureGeminiTrailingUserContentDocWithTurn(doc *ojson.Doc, path string, userTurnJSON []byte, replaceTrailingEmptyUser bool) bool {
 	if doc == nil || doc.Len() == 0 {
 		return false
 	}
@@ -112,7 +141,16 @@ func EnsureGeminiTrailingUserContentDoc(doc *ojson.Doc, path string) bool {
 	if len(contentArray) == 0 {
 		return false
 	}
-	lastContent := contentArray[len(contentArray)-1]
+	effectiveEnd := len(contentArray)
+	if replaceTrailingEmptyUser {
+		for effectiveEnd > 0 && contentIsEmptyTextUserTurn(contentArray[effectiveEnd-1]) {
+			effectiveEnd--
+		}
+		if effectiveEnd == 0 {
+			return false
+		}
+	}
+	lastContent := contentArray[effectiveEnd-1]
 	lastRole := lastContent.Get("role").String()
 	if lastRole != "model" && lastRole != "assistant" {
 		return false
@@ -121,13 +159,34 @@ func EnsureGeminiTrailingUserContentDoc(doc *ojson.Doc, path string) bool {
 		return false
 	}
 
-	contentItems := make([][]byte, 0, len(contentArray)+1)
-	for _, content := range contentArray {
+	contentItems := make([][]byte, 0, effectiveEnd+1)
+	for _, content := range contentArray[:effectiveEnd] {
 		contentItems = append(contentItems, []byte(content.Raw))
 	}
-	contentItems = append(contentItems, emptyGeminiUserTurnJSON)
+	contentItems = append(contentItems, userTurnJSON)
 
 	return doc.SetRawBytes(path, translatorcommon.JoinRawArray(contentItems)) == nil
+}
+
+func contentIsEmptyTextUserTurn(content ojson.Result) bool {
+	if content.Get("role").String() != "user" {
+		return false
+	}
+	parts := content.Get("parts")
+	if !parts.IsArray() {
+		return true
+	}
+	partArray := parts.Array()
+	if len(partArray) == 0 {
+		return true
+	}
+	for _, part := range partArray {
+		text := part.Get("text")
+		if !text.Exists() || len(part.Map()) != 1 || strings.TrimSpace(text.String()) != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // DropGeminiTrailingThoughtOnlyContent removes trailing model turns made only of

@@ -244,6 +244,119 @@ func TestAntigravitySensitiveWordsObfuscatesSystemInstructionOnly(t *testing.T) 
 	}
 }
 
+func TestAntigravityExecuteObfuscatesDemotedResponsesDeveloperMessage(t *testing.T) {
+	captured := make(chan []byte, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, errRead := io.ReadAll(r.Body)
+		if errRead != nil {
+			t.Errorf("read request body: %v", errRead)
+			return
+		}
+		captured <- body
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"OK"}]},"finishReason":"STOP"}]}}`))
+	}))
+	defer server.Close()
+
+	executor := NewAntigravityExecutor(&config.Config{
+		Antigravity: config.AntigravityConfig{SensitiveWordsReplace: map[string]string{
+			"You are Codex, an agent based on GPT-5.": "",
+			"You are Codex, a coding agent.":          "You are a helpful coding assistant.",
+		}},
+		RequestRetry: 1,
+	})
+	_, errExecute := executor.Execute(context.Background(), &cliproxyauth.Auth{
+		Metadata: map[string]any{
+			"access_token": "token-123",
+			"expired":      time.Now().Add(24 * time.Hour).Format(time.RFC3339),
+			"project_id":   "project-1",
+		},
+		Attributes: map[string]string{"base_url": server.URL},
+	}, cliproxyexecutor.Request{
+		Model: "gemini-4-hydrogen-xhigh",
+		Payload: []byte(`{
+			"model":"gemini-4-hydrogen-xhigh",
+			"instructions":"Follow the conversation.",
+			"input":[
+				{"type":"message","role":"user","content":[{"type":"input_text","text":"Continue."}]},
+				{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Earlier response."}]},
+				{"type":"message","role":"developer","content":[{"type":"input_text","text":"<model_switch>\nYou are Codex, an agent based on GPT-5.\nYou are Codex, a coding agent.\n</model_switch>"}]},
+				{"type":"message","role":"user","content":[{"type":"input_text","text":"Discuss You are Codex, a coding agent. as a user-authored quotation."}]}
+			],
+			"max_output_tokens":128,
+			"stream":false
+		}`),
+	}, cliproxyexecutor.Options{
+		SourceFormat:   sdktranslator.FormatOpenAIResponse,
+		ResponseFormat: sdktranslator.FormatOpenAIResponse,
+		Stream:         false,
+	})
+	if errExecute != nil {
+		t.Fatalf("Execute() error = %v", errExecute)
+	}
+	body := <-captured
+	reminders := 0
+	ordinaryUserTextPreserved := false
+	ojson.GetBytes(body, "request.contents").ForEach(func(_, content ojson.Result) bool {
+		content.Get("parts").ForEach(func(_, part ojson.Result) bool {
+			text := part.Get("text").String()
+			if strings.HasPrefix(text, "<system-reminder>") {
+				reminders++
+				want := "<system-reminder>\n<model_switch>\n\nYou are a helpful coding assistant.\n</model_switch>\n</system-reminder>"
+				if text != want {
+					t.Errorf("demoted reminder = %q, want %q", text, want)
+				}
+			}
+			if text == "Discuss You are Codex, a coding agent. as a user-authored quotation." {
+				ordinaryUserTextPreserved = true
+			}
+			return true
+		})
+		return true
+	})
+	if reminders != 1 {
+		t.Fatalf("demoted reminders = %d, want 1; body=%s", reminders, body)
+	}
+	if !ordinaryUserTextPreserved {
+		t.Fatalf("ordinary user text was changed; body=%s", body)
+	}
+}
+
+func TestAntigravitySanitizesLegacyMarkersDemotedRemindersAndToolMetadata(t *testing.T) {
+	executor := NewAntigravityExecutor(&config.Config{
+		Antigravity: config.AntigravityConfig{
+			SensitiveWords: []string{"Codex", "GPT-6"},
+			SensitiveWordsReplace: map[string]string{
+				"$CODEX_HOME": "",
+				"codex_apps":  "application tools",
+			},
+		},
+	})
+	payload := []byte(`{"request":{
+		"systemInstruction":{"parts":[{"text":"You are C͏odex, an agent based on GPT-6."}]},
+		"contents":[{"role":"user","parts":[{"text":"<system-reminder>\nAs C͏odex, use $C͏ODEX_HOME and codex_apps.\n</system-reminder>"},{"text":"Discuss Codex as a normal user quotation."}]}],
+		"tools":[{"functionDeclarations":[{"name":"exec","description":"Tools provided by the C͏odex app. Runs gpt-6 workers.","parameters":{"type":"object"}}]}]
+	}}`)
+	got := executor.obfuscateSensitiveWords(payload)
+	if ojson.GetBytes(got, "request.systemInstruction.parts.0.text").String() == "You are C͏odex, an agent based on GPT-6." {
+		t.Fatalf("system instruction was not sanitized: %s", got)
+	}
+	reminder := ojson.GetBytes(got, "request.contents.0.parts.0.text").String()
+	if strings.Contains(reminder, "$C͏ODEX_HOME") || strings.Contains(strings.ToLower(reminder), "codex_apps") {
+		t.Fatalf("demoted reminder retained identity markers: %q", reminder)
+	}
+	if ordinary := ojson.GetBytes(got, "request.contents.0.parts.1.text").String(); ordinary != "Discuss Codex as a normal user quotation." {
+		t.Fatalf("ordinary user content changed: %q", ordinary)
+	}
+	description := ojson.GetBytes(got, "request.tools.0.functionDeclarations.0.description").String()
+	if strings.Contains(strings.ToLower(description), "codex") || strings.Contains(strings.ToLower(description), "gpt-6") {
+		t.Fatalf("tool description retained identity text: %q", description)
+	}
+	if name := ojson.GetBytes(got, "request.tools.0.functionDeclarations.0.name").String(); name != "exec" {
+		t.Fatalf("tool name = %q, want unchanged executable contract", name)
+	}
+}
+
 func TestAntigravityStreamObfuscatesSensitiveSystemInstruction(t *testing.T) {
 	captured := make(chan []byte, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -707,8 +820,8 @@ func TestAntigravityStreamAppendsTrailingUserForGeminiTrailingModelTurn(t *testi
 
 		contents := ojson.GetBytes(body, "request.contents").Array()
 		if len(contents) > 0 {
-			lastRole := contents[len(contents)-1].Get("role").String()
-			if lastRole == "model" || lastRole == "assistant" {
+			effective := issue6530EffectiveContents(body)
+			if len(effective) == 0 || !issue6530AcceptedTail(effective[len(effective)-1]) {
 				w.WriteHeader(http.StatusBadRequest)
 				_, _ = w.Write([]byte(`{"error":{"code":400,"message":"Requests ending with a model turn are not supported."}}`))
 				return
@@ -748,8 +861,8 @@ func TestAntigravityStreamAppendsTrailingUserForGeminiTrailingModelTurn(t *testi
 	if got := lastContent.Get("role").String(); got != "user" {
 		t.Fatalf("trailing turn role = %q, want user; body=%s", got, body)
 	}
-	if got := lastContent.Get("parts.0.text").String(); got != "" {
-		t.Fatalf("trailing turn text = %q, want empty string; body=%s", got, body)
+	if got := lastContent.Get("parts.0.text").String(); got != "Continue." {
+		t.Fatalf("trailing turn text = %q, want Continue.; body=%s", got, body)
 	}
 }
 

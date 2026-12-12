@@ -149,3 +149,118 @@ func TestAntigravityDropsTrailingStructuredReasoningTurn(t *testing.T) {
 		})
 	}
 }
+
+func TestAntigravityAppendsContinuationUserForTrailingVisibleModelTurn(t *testing.T) {
+	tests := []struct {
+		name                 string
+		stream               bool
+		payload              string
+		expectContinuation   bool
+		expectPreservedModel bool
+	}{
+		{
+			name:                 "stream trailing reasoning plus assistant output_text",
+			stream:               true,
+			expectContinuation:   true,
+			expectPreservedModel: true,
+			payload: `{"model":"gemini-4-neon-xhigh","stream":true,"input":[` +
+				`{"type":"message","role":"user","content":[{"type":"input_text","text":"Say OK."}]},` +
+				`{"type":"reasoning","id":"rs_repro_0","summary":[{"type":"summary_text","text":"thinking"}],"content":null},` +
+				`{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Partial answer before stream disconnect."}]}` +
+				`]}`,
+		},
+		{
+			name:                 "non-stream trailing reasoning plus assistant output_text",
+			stream:               false,
+			expectContinuation:   true,
+			expectPreservedModel: true,
+			payload: `{"model":"gemini-4-neon-xhigh","stream":false,"input":[` +
+				`{"type":"message","role":"user","content":[{"type":"input_text","text":"Say OK."}]},` +
+				`{"type":"reasoning","id":"rs_repro_0","summary":[{"type":"summary_text","text":"thinking"}],"content":null},` +
+				`{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Partial answer before stream disconnect."}]}` +
+				`]}`,
+		},
+		{
+			name:                 "stream trailing assistant output_text followed by reasoning-only item",
+			stream:               true,
+			expectContinuation:   true,
+			expectPreservedModel: true,
+			payload: `{"model":"gemini-4-neon-xhigh","stream":true,"input":[` +
+				`{"type":"message","role":"user","content":[{"type":"input_text","text":"Say OK."}]},` +
+				`{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Partial answer before stream disconnect."}]},` +
+				`{"type":"reasoning","id":"rs_repro_1","summary":[{"type":"summary_text","text":"thinking"}],"content":null}` +
+				`]}`,
+		},
+		{
+			name:                 "stream trailing assistant output_text followed by empty user message",
+			stream:               true,
+			expectContinuation:   true,
+			expectPreservedModel: true,
+			payload: `{"model":"gemini-4-neon-xhigh","stream":true,"input":[` +
+				`{"type":"message","role":"user","content":[{"type":"input_text","text":"Say OK."}]},` +
+				`{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Partial answer before stream disconnect."}]},` +
+				`{"type":"message","role":"user","content":[{"type":"input_text","text":""}]}` +
+				`]}`,
+		},
+		{
+			name:   "stream unsigned trailing assistant prefill is stripped cleanly",
+			stream: true,
+			payload: `{"model":"gemini-4-neon-xhigh","stream":true,"input":[` +
+				`{"type":"message","role":"user","content":[{"type":"input_text","text":"Say OK."}]},` +
+				`{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Unsigned prefill"}]}` +
+				`]}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			captured := make(chan []byte, 1)
+			server := issue6530Server(t, captured, tt.stream)
+			defer server.Close()
+
+			executor := NewAntigravityExecutor(&config.Config{RequestRetry: 1})
+			auth := testAntigravityAuth(server.URL)
+			auth.Metadata["project_id"] = "project-1"
+			req := cliproxyexecutor.Request{Model: "gemini-4-neon-xhigh", Payload: []byte(tt.payload)}
+			opts := cliproxyexecutor.Options{
+				SourceFormat:   sdktranslator.FormatOpenAIResponse,
+				ResponseFormat: sdktranslator.FormatOpenAIResponse,
+				Stream:         tt.stream,
+			}
+			if tt.stream {
+				result, errExecute := executor.ExecuteStream(context.Background(), auth, req, opts)
+				if errExecute != nil {
+					t.Fatalf("ExecuteStream() error = %v", errExecute)
+				}
+				for chunk := range result.Chunks {
+					if chunk.Err != nil {
+						t.Fatalf("stream chunk error = %v", chunk.Err)
+					}
+				}
+			} else if _, errExecute := executor.Execute(context.Background(), auth, req, opts); errExecute != nil {
+				t.Fatalf("Execute() error = %v", errExecute)
+			}
+
+			body := <-captured
+			effective := issue6530EffectiveContents(body)
+			if len(effective) == 0 || !issue6530AcceptedTail(effective[len(effective)-1]) {
+				t.Fatalf("upstream effective contents rejected: %s", body)
+			}
+			if tt.expectContinuation {
+				if len(effective) < 3 {
+					t.Fatalf("effective contents len = %d, want >= 3; body=%s", len(effective), body)
+				}
+				last := effective[len(effective)-1]
+				if last.Get("role").String() != "user" || last.Get("parts.0.text").String() != "Continue." {
+					t.Fatalf("trailing effective turn = %s, want non-empty Continue. user turn; body=%s", last.Raw, body)
+				}
+			}
+			if tt.expectPreservedModel {
+				prev := effective[len(effective)-2]
+				if prev.Get("role").String() != "model" || !strings.Contains(prev.Raw, "Partial answer before stream disconnect.") {
+					t.Fatalf("previous model turn not preserved: %s; body=%s", prev.Raw, body)
+				}
+			}
+		})
+	}
+}

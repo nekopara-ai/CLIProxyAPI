@@ -872,6 +872,16 @@ type RoutingConfig struct {
 	// Matching ignores case and thinking suffixes (e.g. "claude-fable-5-2(high)" matches
 	// "claude-fable-5-2"). Empty by default. Ignored when SessionAffinity is false.
 	SessionAffinityRebindOnModels []string `yaml:"session-affinity-rebind-on-models,omitempty" json:"session-affinity-rebind-on-models,omitempty"`
+
+	// MaxCredentialConcurrency limits concurrent in-flight executions per standalone credential,
+	// keyed by provider name (e.g. "codex": 5, "*" for a fallback default). Values <= 0 disable
+	// the limit. Ignored when Home mode is enabled.
+	MaxCredentialConcurrency map[string]int `yaml:"max-credential-concurrency,omitempty" json:"max-credential-concurrency,omitempty"`
+
+	// MaxCredentialConcurrencyWait bounds how long a request waits for a slot to free up when all
+	// eligible standalone credentials are at their concurrency limit.
+	// Default: "3s". Set to "0s" to fail immediately with HTTP 429 when all credentials are full.
+	MaxCredentialConcurrencyWait string `yaml:"max-credential-concurrency-wait,omitempty" json:"max-credential-concurrency-wait,omitempty"`
 }
 
 // OAuthModelAlias defines a model ID alias for a specific channel.

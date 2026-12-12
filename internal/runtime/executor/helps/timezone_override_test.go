@@ -1,10 +1,11 @@
 package helps
 
 import (
-	"github.com/MoeForge/moego/ojson"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 )
 
@@ -45,6 +46,9 @@ func TestApplyTimezoneOverrideRewritesCodexAndClaudeFields(t *testing.T) {
 	if got := extractXMLTag(envText, "current_date"); got != "2026-09-14" {
 		t.Fatalf("environment current_date = %q, want 2026-09-14; env=%q", got, envText)
 	}
+	if strings.Contains(envText, "/root/.codex") || strings.Contains(envText, "\u034F") {
+		t.Fatalf("published home path remained: %q", envText)
+	}
 	userText := ojson.GetBytes(out, "input.0.content.1.text").String()
 	if userText != "keep <timezone>Asia/Shanghai</timezone> in user code" {
 		t.Fatalf("user text rewritten: %q", userText)
@@ -61,6 +65,19 @@ func TestApplyTimezoneOverrideRewritesCodexAndClaudeFields(t *testing.T) {
 	reminder := ojson.GetBytes(out, "messages.0.content.0.text").String()
 	if !containsDate(reminder, "2026-09-14") || containsDate(reminder, "2026-07-27") {
 		t.Fatalf("claude currentDate reminder = %q", reminder)
+	}
+}
+
+func TestApplyTimezoneOverrideRemovesPublishedToolHomePath(t *testing.T) {
+	now := time.Date(2026, 12, 11, 10, 20, 0, 0, time.UTC)
+	payload := []byte(`{"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>\n  <timezone>Etc/UTC</timezone>\n  <current_date>2026-12-11</current_date>\n  <filesystem><root>/root/.codex/visualizations/example</root><root>/root/.\u034Fodex/skills</root></filesystem>\n</environment_context>"}]}]}`)
+	out := ApplyTimezoneOverrideAt(nil, payload, now)
+	envText := ojson.GetBytes(out, "input.0.content.0.text").String()
+	if strings.Contains(envText, "/root/.codex") || strings.Contains(envText, "\u034F") {
+		t.Fatalf("published tool home path remained: %q", envText)
+	}
+	if !strings.Contains(envText, "/home/user/workspace/visualizations/example") || !strings.Contains(envText, "/home/user/workspace/skills") {
+		t.Fatalf("portable workspace paths missing: %q", envText)
 	}
 }
 

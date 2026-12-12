@@ -111,6 +111,19 @@ func (e *AntigravityExecutor) obfuscateSensitiveWords(payload []byte) []byte {
 	return helps.ObfuscateSensitiveWordsInSystemInstruction(payload, matcher)
 }
 
+// sanitizeAntigravityBaseline applies the same Antigravity payload sanitization
+// to the pristine baseline used by payload rules and response translation.
+func (e *AntigravityExecutor) sanitizeAntigravityBaseline(payload []byte) []byte {
+	if len(payload) == 0 {
+		return payload
+	}
+	matcher := e.getSensitiveWordMatcher()
+	if matcher == nil {
+		return payload
+	}
+	return helps.ObfuscateSensitiveWordsInSystemInstruction(payload, matcher)
+}
+
 func (e *AntigravityExecutor) obfuscateSensitiveWordsDoc(doc *ojson.Doc) bool {
 	if doc == nil {
 		return false
@@ -683,33 +696,37 @@ func ensureAntigravityGeminiLeadingUserContentDoc(modelName string, doc *ojson.D
 	return helps.EnsureGeminiLeadingUserContentDoc(doc, "request.contents")
 }
 
-// ensureAntigravityGeminiTrailingUserContent appends a synthetic empty user turn
-// if the final turn is a model turn. Claude targets are left unchanged because
-// the adapter rejects empty text parts.
+// ensureAntigravityGeminiTrailingUserContent appends a synthetic non-empty user
+// continuation turn if the final effective turn is a model turn. Antigravity
+// treats empty-text-only user turns as absent and rejects requests ending with a
+// model turn. Claude targets are left unchanged.
 func ensureAntigravityGeminiTrailingUserContent(modelName string, payload []byte) []byte {
 	if helps.IsAntigravityAnthropicModel(modelName) {
 		return payload
 	}
-	return helps.EnsureGeminiTrailingUserContent(payload, "request.contents")
+	return helps.EnsureGeminiTrailingContinuationUserContent(payload, "request.contents")
 }
 
 func ensureAntigravityGeminiTrailingUserContentDoc(modelName string, doc *ojson.Doc) bool {
 	if doc == nil || helps.IsAntigravityAnthropicModel(modelName) {
 		return false
 	}
-	return helps.EnsureGeminiTrailingUserContentDoc(doc, "request.contents")
+	return helps.EnsureGeminiTrailingContinuationUserContentDoc(doc, "request.contents")
 }
 
 // ensureAntigravityGeminiBoundaryUserContent normalizes both leading and trailing
 // turns for Gemini targets. A trailing reasoning-only model turn is dropped first
-// so the request does not rely only on a synthetic empty user turn (#6530).
+// so the request does not rely only on a synthetic user turn (#6530), and any
+// remaining trailing visible model turn gets a non-empty user continuation turn
+// because Antigravity ignores empty-text-only user turns.
 // Claude targets are left unchanged.
 func ensureAntigravityGeminiBoundaryUserContent(modelName string, payload []byte) []byte {
 	if helps.IsAntigravityAnthropicModel(modelName) || helps.HasAntigravityContinuationTokenBytes(payload) {
 		return payload
 	}
 	payload = helps.DropGeminiTrailingThoughtOnlyContent(payload, "request.contents")
-	return helps.EnsureGeminiBoundaryUserContent(payload, "request.contents")
+	payload = helps.EnsureGeminiLeadingUserContent(payload, "request.contents")
+	return helps.EnsureGeminiTrailingContinuationUserContent(payload, "request.contents")
 }
 
 func ensureAntigravityGeminiBoundaryUserContentDoc(modelName string, doc *ojson.Doc) bool {
@@ -717,7 +734,10 @@ func ensureAntigravityGeminiBoundaryUserContentDoc(modelName string, doc *ojson.
 		return false
 	}
 	changed := helps.DropGeminiTrailingThoughtOnlyContentDoc(doc, "request.contents")
-	if helps.EnsureGeminiBoundaryUserContentDoc(doc, "request.contents") {
+	if helps.EnsureGeminiLeadingUserContentDoc(doc, "request.contents") {
+		changed = true
+	}
+	if helps.EnsureGeminiTrailingContinuationUserContentDoc(doc, "request.contents") {
 		changed = true
 	}
 	return changed
