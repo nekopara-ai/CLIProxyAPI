@@ -76,7 +76,7 @@ func (state *ClaudeInputTokenState) FinalizeTranslatedUsage(ctx context.Context,
 	}
 	if responseFormat == sdktranslator.FormatOpenAIResponse {
 		for i, chunk := range chunks {
-			chunks[i] = EnsureResponsesUsageDetails(chunk)
+			chunks[i] = EnsureResponsesUsageDetailsWithAliases(chunk, ResponsesToolAliasMap(ctx))
 		}
 	}
 	if state == nil {

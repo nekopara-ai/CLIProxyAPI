@@ -305,3 +305,23 @@ func indexOf(text, sub string) int {
 	}
 	return -1
 }
+
+func TestTimezoneSurfaceProbeBoundaries(t *testing.T) {
+	for _, marker := range []string{"environment_context", "user_location", claudeCurrentDateMarker, `\u0065`} {
+		for i := 0; i <= len(marker); i++ {
+			var probe timezoneSurfaceProbe
+			_, _ = probe.Write([]byte("prefix" + marker[:i]))
+			_, _ = probe.Write([]byte(marker[i:] + "suffix"))
+			if !probe.found {
+				t.Fatalf("missed %q split at %d", marker, i)
+			}
+		}
+	}
+	var fragments timezoneSurfaceProbe
+	for _, b := range []byte("environment_context") {
+		_, _ = fragments.Write([]byte{b})
+	}
+	if !fragments.found {
+		t.Fatal("missed fragmented marker")
+	}
+}

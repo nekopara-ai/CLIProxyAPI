@@ -35,16 +35,14 @@ import (
 )
 
 const (
-	antigravityBaseURLDaily                = "https://daily-cloudcode-pa.googleapis.com"
-	antigravitySandboxBaseURLDaily         = "https://daily-cloudcode-pa.sandbox.googleapis.com"
-	antigravityBaseURLProd                 = "https://cloudcode-pa.googleapis.com"
-	antigravityCountTokensPath             = "/v1internal:countTokens"
-	antigravityStreamPath                  = "/v1internal:streamGenerateContent"
-	antigravityGeneratePath                = "/v1internal:generateContent"
-	antigravityClientID                    = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com"
-	antigravityClientSecret                = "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"
+	antigravityBaseURLDaily    = antigravity.DailyAPIEndpoint
+	antigravityBaseURLProd     = antigravity.APIEndpoint
+	antigravityCountTokensPath = "/v1internal:countTokens"
+	antigravityStreamPath      = "/v1internal:streamGenerateContent"
+	antigravityGeneratePath    = "/v1internal:generateContent"
+
 	antigravityAuthType                    = "antigravity"
-	antigravityRequestTokenSafetyWindow    = 5 * time.Minute
+	antigravityRequestTokenSafetyWindow    = cliproxyauth.AntigravityRequestTokenSafetyWindow
 	antigravityCreditsHintRefreshInterval  = cliproxyauth.AntigravityCreditsHintRefreshInterval
 	antigravityCreditsHintRefreshTimeout   = 5 * time.Second
 	antigravityShortQuotaCooldownThreshold = 5 * time.Minute
@@ -133,6 +131,17 @@ func (e *AntigravityExecutor) obfuscateSensitiveWordsDoc(doc *ojson.Doc) bool {
 		return false
 	}
 	return helps.ObfuscateSensitiveWordsInSystemInstructionDoc(doc, matcher)
+}
+
+// Capture the reverse map before replacing declarations. Wire names alone
+// cannot recover client names, and a retry must never share another turn's map.
+func (e *AntigravityExecutor) prepareAntigravityToolAliases(ctx context.Context, doc *ojson.Doc) context.Context {
+	if doc == nil || e.getSensitiveWordMatcher() == nil {
+		return ctx
+	}
+	aliases := helps.BuildAntigravityIdentityToolAliasMap(doc)
+	e.obfuscateSensitiveWordsDoc(doc)
+	return helps.WithResponsesToolAliasMap(ctx, aliases)
 }
 
 // Each Antigravity credential gets its own HTTP/1.1 connection pool. Sessions routed

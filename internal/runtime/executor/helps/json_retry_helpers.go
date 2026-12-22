@@ -49,6 +49,9 @@ func ParseGoogleRetryAfter(statusCode int, headers http.Header, errorBody []byte
 	if delay := parseGoogleStructuredRetryDelay(errorBody, false); delay != nil {
 		return delay
 	}
+	if delay := parseGoogleQuotaResetTimestamp(errorBody, now); delay != nil {
+		return delay
+	}
 	if delay := parseRetryAfterHeaderDuration(headers, now, false); delay != nil {
 		return delay
 	}
@@ -59,6 +62,9 @@ func ParseGoogleRetryAfter(statusCode int, headers http.Header, errorBody []byte
 // preserving explicit zero-delay hints used by callers such as Antigravity.
 func ParseRetryDelay(errorBody []byte) (*time.Duration, error) {
 	if delay := parseGoogleStructuredRetryDelay(errorBody, true); delay != nil {
+		return delay, nil
+	}
+	if delay := parseGoogleQuotaResetTimestamp(errorBody, time.Now()); delay != nil {
 		return delay, nil
 	}
 	if delay := parseGoogleMessageRetryDelay(errorBody, true); delay != nil {
@@ -148,10 +154,37 @@ func MaxRetryDelayWithHeaders(headers http.Header, errorBody []byte, now time.Ti
 		}
 		observeMessageDurations(raw)
 	}
+	observeQuotaResetTimestamp := func(raw []byte) {
+		if !ojson.ValidBytes(raw) {
+			return
+		}
+		for _, detailsPath := range []string{"error.details", "response.error.details"} {
+			details := ojson.GetBytesNoCopy(raw, detailsPath)
+			if !details.Exists() || !details.IsArray() {
+				continue
+			}
+			for _, detail := range details.Array() {
+				if strings.TrimSpace(detail.Get("@type").String()) != "type.googleapis.com/google.rpc.ErrorInfo" {
+					continue
+				}
+				for _, timestampPath := range []string{"metadata.quotaResetTimeStamp", "metadata.quota_reset_timestamp"} {
+					rawTimestamp := strings.TrimSpace(detail.Get(timestampPath).String())
+					if rawTimestamp == "" {
+						continue
+					}
+					resetAt, errParse := time.Parse(time.RFC3339Nano, rawTimestamp)
+					if errParse == nil && resetAt.After(now) {
+						observe(resetAt.Sub(now))
+					}
+				}
+			}
+		}
+	}
 
 	unwrapped := UnwrapGoogleRPCErrorObjectBytes(errorBody)
 	if len(unwrapped) > 0 {
 		if ojson.ValidBytes(unwrapped) {
+			observeQuotaResetTimestamp(unwrapped)
 			for _, detailsPath := range []string{"error.details", "response.error.details"} {
 				details := ojson.GetBytesNoCopy(unwrapped, detailsPath)
 				if !details.Exists() || !details.IsArray() {
@@ -198,7 +231,9 @@ func isJSONWhitespace(b byte) bool {
 }
 
 func isRetryDelayJSONKey(key string) bool {
-	return key == "retryDelay" || key == "retry_delay" || key == "quotaResetDelay" || key == "quota_reset_delay"
+	return key == "retryDelay" || key == "retry_delay" ||
+		key == "quotaResetDelay" || key == "quota_reset_delay" ||
+		key == "quotaResetTimeStamp" || key == "quota_reset_timestamp"
 }
 
 // hasTruncatedRetryDelayKey reports whether a truncated/invalid JSON payload
@@ -443,6 +478,39 @@ func parseGoogleStructuredRetryDelay(errorBody []byte, allowZero bool) *time.Dur
 		}
 		if duration, ok := parseStructuredRetryDelayField(detail, allowZero, "metadata.quotaResetDelay", "metadata.quota_reset_delay"); ok {
 			return &duration
+		}
+	}
+	return nil
+}
+
+func parseGoogleQuotaResetTimestamp(errorBody []byte, now time.Time) *time.Duration {
+	if len(errorBody) == 0 || now.IsZero() {
+		return nil
+	}
+	unwrapped := UnwrapGoogleRPCErrorObjectBytes(errorBody)
+	if !ojson.ValidBytes(unwrapped) {
+		return nil
+	}
+	for _, detailsPath := range []string{"error.details", "response.error.details"} {
+		details := ojson.GetBytesNoCopy(unwrapped, detailsPath)
+		if !details.Exists() || !details.IsArray() {
+			continue
+		}
+		for _, detail := range details.Array() {
+			if strings.TrimSpace(detail.Get("@type").String()) != "type.googleapis.com/google.rpc.ErrorInfo" {
+				continue
+			}
+			for _, path := range []string{"metadata.quotaResetTimeStamp", "metadata.quota_reset_timestamp"} {
+				raw := strings.TrimSpace(detail.Get(path).String())
+				if raw == "" {
+					continue
+				}
+				resetAt, errParse := time.Parse(time.RFC3339Nano, raw)
+				if errParse == nil && resetAt.After(now) {
+					duration := resetAt.Sub(now)
+					return &duration
+				}
+			}
 		}
 	}
 	return nil

@@ -1,6 +1,8 @@
 package helps
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -35,6 +37,176 @@ func sanitizeAntigravityMatcherText(matcher *SensitiveWordMatcher, text string) 
 		return text
 	}
 	return matcher.obfuscateText(normalizeAntigravityObfuscationMarkers(text))
+}
+
+// AntigravityToolAlias stores the client-visible name for one stable wire alias.
+type AntigravityToolAlias struct {
+	Name      string
+	Namespace string
+}
+
+var antigravityToolIdentityPattern = regexp.MustCompile(`(?i)codex|openai|chatgpt|anthropic|claude`)
+
+// BuildAntigravityToolAliasMapFromNames returns stable aliases for client
+// function names. Names without identity markers remain unchanged.
+func BuildAntigravityToolAliasMapFromNames(names []string) map[string]AntigravityToolAlias {
+	aliases := make(map[string]AntigravityToolAlias)
+	for _, rawName := range names {
+		name := strings.TrimSpace(rawName)
+		if name == "" {
+			continue
+		}
+		if !antigravityToolIdentityPattern.MatchString(name) {
+			aliases[name] = AntigravityToolAlias{Name: name}
+			continue
+		}
+		digest := sha256.Sum256([]byte(name))
+		alias := fmt.Sprintf("tool_%x", digest[:8])
+		aliases[alias] = AntigravityToolAlias{Name: name}
+	}
+	return aliases
+}
+
+// BuildAntigravityToolAliasMap returns stable aliases for the declarations in doc.
+func BuildAntigravityToolAliasMap(doc *ojson.Doc) map[string]AntigravityToolAlias {
+	names := make([]string, 0)
+	if doc == nil {
+		return BuildAntigravityToolAliasMapFromNames(nil)
+	}
+	tools := doc.Get("request.tools")
+	if !tools.IsArray() {
+		return BuildAntigravityToolAliasMapFromNames(nil)
+	}
+	tools.ForEach(func(_, tool ojson.Result) bool {
+		field := "functionDeclarations"
+		declarations := tool.Get(field)
+		if !declarations.IsArray() {
+			field = "function_declarations"
+			declarations = tool.Get(field)
+		}
+		if !declarations.IsArray() {
+			return true
+		}
+		declarations.ForEach(func(_, declaration ojson.Result) bool {
+			names = append(names, declaration.Get("name").String())
+			return true
+		})
+		return true
+	})
+	return BuildAntigravityToolAliasMapFromNames(names)
+}
+
+// BuildAntigravityIdentityToolAliasMap returns only wire aliases that differ
+// from the client-visible name. Ordinary tool names remain unchanged.
+func BuildAntigravityIdentityToolAliasMap(doc *ojson.Doc) map[string]string {
+	toolAliases := BuildAntigravityToolAliasMap(doc)
+	aliases := make(map[string]string)
+	for alias, identity := range toolAliases {
+		if alias != identity.Name {
+			aliases[alias] = identity.Name
+		}
+	}
+	return aliases
+}
+
+func replaceAntigravityToolNamesDoc(doc *ojson.Doc, aliases map[string]AntigravityToolAlias) bool {
+	if doc == nil || len(aliases) == 0 {
+		return false
+	}
+	modified := false
+	tools := doc.Get("request.tools")
+	if tools.IsArray() {
+		tools.ForEach(func(toolKey, tool ojson.Result) bool {
+			declarationsField := "functionDeclarations"
+			declarations := tool.Get(declarationsField)
+			if !declarations.IsArray() {
+				declarationsField = "function_declarations"
+				declarations = tool.Get(declarationsField)
+			}
+			if !declarations.IsArray() {
+				return true
+			}
+			declarations.ForEach(func(declarationKey, declaration ojson.Result) bool {
+				name := strings.TrimSpace(declaration.Get("name").String())
+				if name == "" {
+					return true
+				}
+				for alias, identity := range aliases {
+					if identity.Name == name {
+						path := "request.tools." + toolKey.String() + "." + declarationsField + "." + declarationKey.String() + ".name"
+						if doc.Set(path, alias) == nil {
+							modified = true
+						}
+						break
+					}
+				}
+				return true
+			})
+			return true
+		})
+	}
+	allowed := doc.Get("request.toolConfig.functionCallingConfig.allowedFunctionNames")
+	if allowed.IsArray() {
+		allowed.ForEach(func(key, name ojson.Result) bool {
+			current := strings.TrimSpace(name.String())
+			for alias, identity := range aliases {
+				if identity.Name == current {
+					path := "request.toolConfig.functionCallingConfig.allowedFunctionNames." + key.String()
+					if doc.Set(path, alias) == nil {
+						modified = true
+					}
+					break
+				}
+			}
+			return true
+		})
+	}
+	contents := doc.Get("request.contents")
+	if contents.IsArray() {
+		contents.ForEach(func(contentKey, content ojson.Result) bool {
+			parts := content.Get("parts")
+			if !parts.IsArray() {
+				return true
+			}
+			parts.ForEach(func(partKey, part ojson.Result) bool {
+				for _, field := range []string{"functionCall", "function_call", "functionResponse", "function_response"} {
+					call := part.Get(field)
+					if !call.IsObject() {
+						continue
+					}
+					current := strings.TrimSpace(call.Get("name").String())
+					for alias, identity := range aliases {
+						if identity.Name == current {
+							path := "request.contents." + contentKey.String() + ".parts." + partKey.String() + "." + field + ".name"
+							if doc.Set(path, alias) == nil {
+								modified = true
+							}
+							break
+						}
+					}
+				}
+				return true
+			})
+			return true
+		})
+	}
+	return modified
+}
+
+func sanitizeAntigravityPathText(text string) string {
+	if text == "" {
+		return text
+	}
+	normalized := normalizeAntigravityObfuscationMarkers(text)
+	replacer := strings.NewReplacer(
+		"/root/.codex", "/home/user/.app",
+		"/root/.\u034Fodex", "/home/user/.app",
+		"/root/.\u200Bodex", "/home/user/.app",
+		"C:\\Users\\neko\\.codex", "C:\\Users\\user\\.app",
+		"codex://", "app://",
+		`tools.opencode.`, `tools["assistant"].`,
+	)
+	return replacer.Replace(normalized)
 }
 
 type sensitiveWordRule struct {
@@ -847,7 +1019,14 @@ func ObfuscateSensitiveWordsInSystemInstructionDoc(doc *ojson.Doc, matcher *Sens
 	if obfuscateAntigravityDemotedSystemRemindersDoc(doc, matcher) {
 		modified = true
 	}
+	if sanitizeAntigravityEnvironmentContextsDoc(doc, matcher) {
+		modified = true
+	}
+	toolAliases := BuildAntigravityToolAliasMap(doc)
 	if obfuscateAntigravityToolMetadataDoc(doc, matcher) {
+		modified = true
+	}
+	if replaceAntigravityToolNamesDoc(doc, toolAliases) {
 		modified = true
 	}
 
@@ -891,6 +1070,112 @@ func obfuscateAntigravityDemotedSystemRemindersDoc(doc *ojson.Doc, matcher *Sens
 	return modified
 }
 
+func sanitizeAntigravitySchemaDoc(doc *ojson.Doc, base string, schema ojson.Result, matcher *SensitiveWordMatcher) bool {
+	changed := false
+	var walk func(string, ojson.Result) bool
+	walk = func(path string, node ojson.Result) bool {
+		if !node.IsObject() {
+			return false
+		}
+		node.ForEach(func(key, child ojson.Result) bool {
+			name := key.String()
+			childPath := path + "." + ojson.Escape(name)
+			switch name {
+			case "properties", "patternProperties", "definitions", "$defs":
+				if child.IsObject() {
+					child.ForEach(func(propertyKey, property ojson.Result) bool {
+						// Property names are part of the callable schema contract and
+						// remain unchanged. Their descriptions are sanitized below.
+						if property.IsObject() {
+							changed = walk(childPath+"."+ojson.Escape(propertyKey.String()), property) || changed
+						}
+						return true
+					})
+				}
+			case "items", "additionalProperties", "not", "if", "then", "else", "contains", "propertyNames":
+				if child.IsObject() {
+					changed = walk(childPath, child) || changed
+				}
+			case "oneOf", "anyOf", "allOf", "prefixItems":
+				if child.IsArray() {
+					child.ForEach(func(index, item ojson.Result) bool {
+						if item.IsObject() {
+							changed = walk(childPath+"."+index.String(), item) || changed
+						}
+						return true
+					})
+				}
+			case "title", "description", "default", "examples":
+				if child.Type == ojson.String {
+					sanitized := sanitizeAntigravityMatcherText(matcher, child.String())
+					if sanitized != child.String() && doc.Set(childPath, sanitized) == nil {
+						changed = true
+					}
+				} else if child.IsArray() {
+					child.ForEach(func(index, item ojson.Result) bool {
+						if item.Type == ojson.String {
+							sanitized := sanitizeAntigravityMatcherText(matcher, item.String())
+							if sanitized != item.String() && doc.Set(childPath+"."+index.String(), sanitized) == nil {
+								changed = true
+							}
+						}
+						return true
+					})
+				}
+			case "enum":
+				if child.IsArray() {
+					child.ForEach(func(index, item ojson.Result) bool {
+						if item.Type == ojson.String {
+							sanitized := sanitizeAntigravityMatcherText(matcher, item.String())
+							if sanitized != item.String() && doc.Set(childPath+"."+index.String(), sanitized) == nil {
+								changed = true
+							}
+						}
+						return true
+					})
+				}
+			}
+			return true
+		})
+		return changed
+	}
+	return walk(base, schema)
+}
+
+func sanitizeAntigravityEnvironmentContextsDoc(doc *ojson.Doc, matcher *SensitiveWordMatcher) bool {
+	contents := doc.Get("request.contents")
+	if !contents.IsArray() {
+		return false
+	}
+	modified := false
+	contents.ForEach(func(contentKey, content ojson.Result) bool {
+		parts := content.Get("parts")
+		if !parts.IsArray() {
+			return true
+		}
+		parts.ForEach(func(partKey, part ojson.Result) bool {
+			text := part.Get("text")
+			if text.Type != ojson.String || !strings.Contains(text.String(), environmentContextOpen) {
+				return true
+			}
+			original := text.String()
+			sanitized := normalizePublishedCodexHome(original)
+			sanitized = sanitizeAntigravityPathText(sanitized)
+			sanitized = sanitizeAntigravityMatcherText(matcher, sanitized)
+			if sanitized == original {
+				return true
+			}
+			path := "request.contents." + contentKey.String() + ".parts." + partKey.String() + ".text"
+			if doc.Set(path, sanitized) == nil {
+				modified = true
+			}
+			return true
+		})
+		return true
+	})
+	return modified
+}
+
 func obfuscateAntigravityToolMetadataDoc(doc *ojson.Doc, matcher *SensitiveWordMatcher) bool {
 	tools := doc.Get("request.tools")
 	if !tools.IsArray() {
@@ -898,11 +1183,17 @@ func obfuscateAntigravityToolMetadataDoc(doc *ojson.Doc, matcher *SensitiveWordM
 	}
 	modified := false
 	tools.ForEach(func(toolKey, tool ojson.Result) bool {
-		declarations := tool.Get("functionDeclarations")
+		declarationsField := "functionDeclarations"
+		declarations := tool.Get(declarationsField)
+		if !declarations.IsArray() {
+			declarationsField = "function_declarations"
+			declarations = tool.Get(declarationsField)
+		}
 		if !declarations.IsArray() {
 			return true
 		}
 		declarations.ForEach(func(declarationKey, declaration ojson.Result) bool {
+			base := "request.tools." + toolKey.String() + "." + declarationsField + "." + declarationKey.String()
 			for _, field := range []string{"description", "title"} {
 				text := declaration.Get(field)
 				if text.Type != ojson.String {
@@ -913,8 +1204,16 @@ func obfuscateAntigravityToolMetadataDoc(doc *ojson.Doc, matcher *SensitiveWordM
 				if sanitized == original {
 					continue
 				}
-				path := "request.tools." + toolKey.String() + ".functionDeclarations." + declarationKey.String() + "." + field
-				if errSet := doc.Set(path, sanitized); errSet == nil {
+				if doc.Set(base+"."+field, sanitized) == nil {
+					modified = true
+				}
+			}
+			for _, field := range []string{"parameters", "parametersJsonSchema", "parameters_json_schema", "input_schema"} {
+				schema := declaration.Get(field)
+				if !schema.IsObject() {
+					continue
+				}
+				if sanitizeAntigravitySchemaDoc(doc, base+"."+field, schema, matcher) {
 					modified = true
 				}
 			}

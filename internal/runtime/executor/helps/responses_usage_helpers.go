@@ -2,14 +2,54 @@ package helps
 
 import (
 	"bytes"
+	"context"
+	"strings"
 
 	"github.com/MoeForge/moego/ojson"
 )
+
+type responsesToolAliasContextKey struct{}
+
+// WithResponsesToolAliasMap stores the alias to client-name map
+// for response translation after payload rules have run.
+func WithResponsesToolAliasMap(ctx context.Context, aliases map[string]string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if len(aliases) == 0 {
+		return ctx
+	}
+	cloned := make(map[string]string, len(aliases))
+	for alias, name := range aliases {
+		if alias = strings.TrimSpace(alias); alias != "" && name != "" {
+			cloned[alias] = name
+		}
+	}
+	if len(cloned) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, responsesToolAliasContextKey{}, cloned)
+}
+
+// ResponsesToolAliasMap returns the request-scoped alias map, if any.
+func ResponsesToolAliasMap(ctx context.Context) map[string]string {
+	if ctx == nil {
+		return nil
+	}
+	aliases, _ := ctx.Value(responsesToolAliasContextKey{}).(map[string]string)
+	return aliases
+}
 
 // EnsureResponsesUsageDetails ensures that Responses usage objects contain output_tokens_details
 // (defaulting reasoning_tokens to 0) and input_tokens_details (defaulting cached_tokens to 0).
 // It supports plain JSON payloads, single-line SSE data: lines, and multi-line SSE frames (e.g. event: ...\ndata: ...).
 func EnsureResponsesUsageDetails(payload []byte) []byte {
+	return EnsureResponsesUsageDetailsWithAliases(payload, nil)
+}
+
+// EnsureResponsesUsageDetailsWithAliases restores final upstream tool aliases
+// and normalizes Responses usage details in one request-local response pass.
+func EnsureResponsesUsageDetailsWithAliases(payload []byte, aliases map[string]string) []byte {
 	if len(payload) == 0 {
 		return payload
 	}
@@ -25,7 +65,11 @@ func EnsureResponsesUsageDetails(payload []byte) []byte {
 			return payload
 		}
 		doc := ojson.NewDoc(trimmed)
-		if !EnsureResponsesUsageDetailsDoc(doc) {
+		changed := restoreResponsesToolNamesDoc(doc, aliases)
+		if EnsureResponsesUsageDetailsDoc(doc) {
+			changed = true
+		}
+		if !changed {
 			return payload
 		}
 		return doc.Bytes()
@@ -54,7 +98,11 @@ func EnsureResponsesUsageDetails(payload []byte) []byte {
 				continue
 			}
 			doc := ojson.NewDoc(dataPayload)
+			changed := restoreResponsesToolNamesDoc(doc, aliases)
 			if EnsureResponsesUsageDetailsDoc(doc) {
+				changed = true
+			}
+			if changed {
 				newPrefix := bytes.Clone(line[:prefixLen])
 				lines[i] = append(newPrefix, doc.Bytes()...)
 				modified = true
@@ -67,6 +115,67 @@ func EnsureResponsesUsageDetails(payload []byte) []byte {
 	}
 
 	return payload
+}
+
+func restoreResponsesToolNamesDoc(doc *ojson.Doc, aliases map[string]string) bool {
+	if doc == nil || len(aliases) == 0 {
+		return false
+	}
+	changed := false
+	for _, outputPath := range []string{"response.output", "output"} {
+		outputs := doc.Get(outputPath)
+		if !outputs.IsArray() {
+			continue
+		}
+		outputs.ForEach(func(index, item ojson.Result) bool {
+			name := strings.TrimSpace(item.Get("name").String())
+			if restored, ok := aliases[name]; ok && restored != "" && restored != name {
+				if doc.Set(outputPath+"."+index.String()+".name", restored) == nil {
+					changed = true
+				}
+			}
+			return true
+		})
+		// SSE output_item.done events carry the same callable under item.name.
+		outputs.ForEach(func(index, item ojson.Result) bool {
+			child := item.Get("item")
+			if !child.IsObject() {
+				return true
+			}
+			name := strings.TrimSpace(child.Get("name").String())
+			if restored, ok := aliases[name]; ok && restored != "" && restored != name {
+				if doc.Set(outputPath+"."+index.String()+".item.name", restored) == nil {
+					changed = true
+				}
+			}
+			return true
+		})
+	}
+	for _, itemPath := range []string{"item", "response.item"} {
+		item := doc.Get(itemPath)
+		if !item.IsObject() {
+			continue
+		}
+		name := strings.TrimSpace(item.Get("name").String())
+		if restored, ok := aliases[name]; ok && restored != "" && restored != name {
+			if doc.Set(itemPath+".name", restored) == nil {
+				changed = true
+			}
+		}
+	}
+	for _, itemPath := range []string{"response.output_item.done.item", "output_item.done.item"} {
+		item := doc.Get(itemPath)
+		if !item.IsObject() {
+			continue
+		}
+		name := strings.TrimSpace(item.Get("name").String())
+		if restored, ok := aliases[name]; ok && restored != "" && restored != name {
+			if doc.Set(itemPath+".name", restored) == nil {
+				changed = true
+			}
+		}
+	}
+	return changed
 }
 
 // EnsureResponsesUsageDetailsDoc ensures that Responses usage objects in doc contain

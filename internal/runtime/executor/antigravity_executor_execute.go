@@ -213,6 +213,9 @@ func (a *antigravityCitationMetadataAccumulator) merge(cv ojson.Result) {
 
 // Execute performs a non-streaming request to the Antigravity API.
 func (e *AntigravityExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (resp cliproxyexecutor.Response, err error) {
+	if helps.IsOpenAIImageRequest(opts) {
+		return helps.ExecuteGeminiOpenAIImage(ctx, e.Identifier(), auth, req, opts, e.Execute)
+	}
 	if helps.HasResponsesCompactionItem(req.Payload) || helps.HasResponsesCompactionItem(opts.OriginalRequest) {
 		if errExpand := helps.ExpandResponsesCompactionCapsulesWithContext(ctx, &req, &opts, e.Identifier()); errExpand != nil {
 			return resp, compactionExpandError(errExpand)
@@ -269,7 +272,7 @@ func (e *AntigravityExecutor) Execute(ctx context.Context, auth *cliproxyauth.Au
 	ctx = helps.WithPayloadFinalizerObserver(helps.WithPayloadFinalizer(ctx, finalize), func(out []byte) {
 		reporter.SetTranslatedRequestMetadata(out, to.String())
 	})
-	e.obfuscateSensitiveWordsDoc(doc)
+	ctx = e.prepareAntigravityToolAliases(ctx, doc)
 	scrubAntigravityThoughtSignaturesDoc(ctx, doc, auth, selection.ID, opts, req)
 	sanitizeAntigravityGeminiRequestSignaturesDoc(selection.ID, doc)
 
@@ -835,7 +838,7 @@ unaryLegLoop:
 	helps.ApplyGeminiRequestImageConfig(&antiDetail, canonicalTranslated)
 	reporter.Publish(ctx, antiDetail)
 	if responseFormat == sdktranslator.FormatOpenAIResponse {
-		converted = helps.EnsureResponsesUsageDetails(converted)
+		converted = helps.EnsureResponsesUsageDetailsWithAliases(converted, helps.ResponsesToolAliasMap(ctx))
 	}
 	respHeaders := lastOKHeaders.Clone()
 	if respHeaders == nil && httpResp != nil {
@@ -1009,7 +1012,7 @@ func (e *AntigravityExecutor) executeClaudeNonStream(ctx context.Context, auth *
 	ctx = helps.WithPayloadFinalizerObserver(helps.WithPayloadFinalizer(ctx, finalize), func(out []byte) {
 		reporter.SetTranslatedRequestMetadata(out, to.String())
 	})
-	e.obfuscateSensitiveWordsDoc(doc)
+	ctx = e.prepareAntigravityToolAliases(ctx, doc)
 	scrubAntigravityThoughtSignaturesDoc(ctx, doc, auth, selection.ID, opts, req)
 	sanitizeAntigravityGeminiRequestSignaturesDoc(selection.ID, doc)
 
@@ -1677,7 +1680,7 @@ claudeLegLoop:
 	helps.ApplyGeminiRequestImageConfig(&antiDetail, canonicalTranslated)
 	reporter.Publish(ctx, antiDetail)
 	if responseFormat == sdktranslator.FormatOpenAIResponse {
-		converted = helps.EnsureResponsesUsageDetails(converted)
+		converted = helps.EnsureResponsesUsageDetailsWithAliases(converted, helps.ResponsesToolAliasMap(ctx))
 	}
 	respHeaders := lastOKHeaders.Clone()
 	if respHeaders == nil && httpResp != nil {
