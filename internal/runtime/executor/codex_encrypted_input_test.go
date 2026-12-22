@@ -146,3 +146,24 @@ func TestCodexEncryptedInputPreservedAtUpstream(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexEncryptedInputChecksFinalPayloadRule(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer server.Close()
+	cfg := &config.Config{Payload: config.PayloadConfig{Override: []config.PayloadRule{{
+		Models: []config.PayloadModelRule{{Name: "*"}},
+		Params: map[string]any{"input.-1": map[string]any{"type": "compaction", "encrypted_content": "invalid!"}},
+	}}}}
+	body := []byte(`{"model":"gpt-5.4","input":[{"type":"message","role":"user","content":"hello"}]}`)
+	auth := newCodexSignatureTestAuth(server.URL)
+	req := cliproxyexecutor.Request{Model: "gpt-5.4", Payload: body}
+	opts := cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatOpenAIResponse, OriginalRequest: body, Stream: true}
+	_, err := NewCodexExecutor(cfg).ExecuteStream(t.Context(), auth, req, opts)
+	if err == nil || ojson.Get(err.Error(), "error.code").String() != "invalid_encrypted_content" || calls.Load() != 0 {
+		t.Fatalf("a rule added an invalid carrier after the input snapshot, err=%v calls=%d", err, calls.Load())
+	}
+}

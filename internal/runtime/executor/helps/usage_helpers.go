@@ -494,6 +494,11 @@ func (r *UsageReporter) SetTranslatedCodexRequestMetadataDoc(doc *ojson.Doc, inp
 	}
 	r.reasoning = thinking.ExtractCodexTranslatedReasoningEffortDoc(doc, inputItems, format, docExtractLastConfigurationUpdateEffort)
 	r.effectiveServiceTier = extractEffectiveServiceTierDoc(doc)
+	// Match byte-based Codex reporting after payload rules remove the tier.
+	// The document is already finalized. Only update the usage record.
+	if r.provider == "codex" && format == "codex" && doc != nil && doc.Len() > 0 && !doc.Get("service_tier").Exists() {
+		r.effectiveServiceTier = usage.AutoServiceTier
+	}
 }
 
 func extractEffectiveServiceTier(payload []byte) string {

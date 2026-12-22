@@ -371,7 +371,7 @@ func (e *CodexExecutor) prepareCodexIdentityRequest(ctx context.Context, from sd
 	} else {
 		helps.SanitizeCodexInputItemIDsDoc(doc)
 	}
-	if strings.HasSuffix(strings.TrimRight(url, "/"), "/responses") {
+	if strings.HasSuffix(strings.TrimRight(url, "/"), "/responses") && hasCodexSearchHistory(inputItems) {
 		if errHistory := normalizeCodexOAuthWebSearchHistoryDoc(doc, auth, headers); errHistory != nil {
 			return nil, codexIdentityConfuseState{}, errHistory
 		}
@@ -385,7 +385,10 @@ func (e *CodexExecutor) prepareCodexIdentityRequest(ctx context.Context, from sd
 	if identityState.enabled {
 		identityState.promptCacheKey = cacheID
 	}
-	if errValidate := helps.ValidateCodexEncryptedInputDoc(doc); errValidate != nil {
+	if helps.PayloadFinalizerMutated(ctx) {
+		inputItems = nil
+	}
+	if errValidate := helps.ValidateCodexEncryptedInputDoc(doc, inputItems); errValidate != nil {
 		return nil, codexIdentityConfuseState{}, errValidate
 	}
 	if errMarker := helps.ValidateCodexSessionInstructionMarkerDoc(doc, from); errMarker != nil {
@@ -434,6 +437,19 @@ func (e *CodexExecutor) prepareCodexIdentityRequest(ctx context.Context, from sd
 		httpReq.Header.Set("Session-Id", cacheID)
 	}
 	return httpReq, identityState, nil
+}
+
+// A missing snapshot must fall back to inspecting the current document.
+func hasCodexSearchHistory(items []ojson.Result) bool {
+	if items == nil {
+		return true
+	}
+	for _, item := range items {
+		if strings.TrimSpace(item.Get("type").String()) == "web_search_call" {
+			return true
+		}
+	}
+	return false
 }
 
 // API-key providers and the dedicated /responses/compact wire format do not use
