@@ -766,7 +766,7 @@ func applyModelHeaderOverrides(headers http.Header, modelName string, identityOp
 	var identity config.CodexIdentity
 	managed := false
 	if len(identityOpts) > 0 && identityOpts[0].cfg != nil && !isCodexCloakingDisabled(identityOpts[0].cfg, identityOpts[0].auth) {
-		identity = identityOpts[0].cfg.ResolveCodexIdentity()
+		identity = codexHeaderIdentity(identityOpts[0].cfg, identityOpts[0].auth)
 		managed = isManagedCodexIdentity(overrides)
 	}
 	for key, value := range overrides {
@@ -1128,10 +1128,22 @@ func applyCodexCloakingHeaders(headers http.Header, cfg *config.Config, auth *cl
 	if headers == nil || cfg == nil || isCodexCloakingDisabled(cfg, auth) {
 		return
 	}
-	identity := codexIdentityFromConfig(cfg)
+	identity := codexHeaderIdentity(cfg, auth)
 	headers.Set("User-Agent", identity.UserAgent)
 	headers.Set("Originator", identity.Originator)
 	headers.Set("Version", identity.Version)
+}
+
+// Keep explicit client identity overrides authoritative and allow OAuth
+// header defaults to override the built-in client user agent.
+func codexHeaderIdentity(cfg *config.Config, auth *cliproxyauth.Auth) config.CodexIdentity {
+	identity := codexIdentityFromConfig(cfg)
+	if cfg != nil && strings.TrimSpace(cfg.Codex.ClientIdentity.UserAgent) == "" {
+		if ua, _ := codexHeaderDefaults(cfg, auth); ua != "" {
+			identity.UserAgent = ua
+		}
+	}
+	return identity
 }
 
 // codexIdentityFromConfig resolves the outbound Codex identity from the live config, falling

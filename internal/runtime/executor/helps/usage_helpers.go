@@ -449,8 +449,7 @@ func (r *UsageReporter) SetTranslatedRequestMetadata(payload []byte, format stri
 	r.reasoning = thinking.ExtractTranslatedReasoningEffort(payload, format)
 	r.effectiveServiceTier = extractEffectiveServiceTier(payload)
 	if r.provider == "codex" && format == "codex" && ojson.ValidBytes(payload) {
-		request := ojson.ParseBytes(payload)
-		if request.IsObject() && !request.Get("service_tier").Exists() {
+		if bytes.HasPrefix(bytes.TrimSpace(payload), []byte("{")) && !ojson.GetBytesNoCopy(payload, "service_tier").Exists() {
 			// A checked Codex request with no tier uses auto. Reporting it explicitly
 			// keeps usage consumers from falling back to the client's pre-filter tier.
 			// This is metadata only; do not add the field to the upstream payload.
@@ -464,8 +463,7 @@ func (r *UsageReporter) SetCodexWebsocketMetadata(payload []byte) {
 	r.reasoning, r.reasoningUpdated = thinking.ExtractCodexUsageEffort(payload)
 	r.effectiveServiceTier = extractEffectiveServiceTier(payload)
 	if r.provider == "codex" && ojson.ValidBytes(payload) {
-		request := ojson.ParseBytes(payload)
-		if request.IsObject() && !request.Get("service_tier").Exists() {
+		if bytes.HasPrefix(bytes.TrimSpace(payload), []byte("{")) && !ojson.GetBytesNoCopy(payload, "service_tier").Exists() {
 			r.effectiveServiceTier = usage.AutoServiceTier
 		}
 	}

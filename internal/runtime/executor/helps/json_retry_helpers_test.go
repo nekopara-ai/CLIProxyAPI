@@ -832,3 +832,19 @@ func TestParseRetryDelay_ResetsInAndLocalizedMessage(t *testing.T) {
 		}
 	})
 }
+
+func TestMaxRetryDelayWithHeaders_UsesQuotaResetTimestamp(t *testing.T) {
+	now := time.Date(2026, 12, 10, 18, 23, 10, 0, time.UTC)
+	body := []byte(`{"error":{"code":429,"message":"Individual quota reached.","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"QUOTA_EXHAUSTED","metadata":{"quotaResetTimeStamp":"2026-12-10T18:26:10Z"}}]}}`)
+	got := MaxRetryDelayWithHeaders(nil, body, now)
+	if got == nil || *got != 3*time.Minute {
+		t.Fatalf("MaxRetryDelayWithHeaders(quotaResetTimeStamp) = %v, want 3m", got)
+	}
+	futureBody := []byte(`{"error":{"code":429,"message":"Individual quota reached.","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"QUOTA_EXHAUSTED","metadata":{"quotaResetTimeStamp":"` + time.Now().Add(3*time.Minute).UTC().Format(time.RFC3339Nano) + `"}}]}}`)
+	if gotRetry, errParse := ParseRetryDelay(futureBody); errParse != nil || gotRetry == nil || *gotRetry <= 2*time.Minute || *gotRetry > 3*time.Minute {
+		t.Fatalf("ParseRetryDelay(quotaResetTimeStamp) = (%v, %v), want approximately 3m", gotRetry, errParse)
+	}
+	if gotGoogle := ParseGoogleRetryAfter(http.StatusTooManyRequests, nil, body, now); gotGoogle == nil || *gotGoogle != 3*time.Minute {
+		t.Fatalf("ParseGoogleRetryAfter(quotaResetTimeStamp) = %v, want 3m", gotGoogle)
+	}
+}

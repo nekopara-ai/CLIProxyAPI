@@ -2,11 +2,11 @@ package helps
 
 import (
 	"bytes"
-	"github.com/MoeForge/moego/ojson"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 )
 
@@ -57,9 +57,41 @@ func ApplyTimezoneOverrideDoc(cfg *config.Config, doc *ojson.Doc) bool {
 	return ApplyTimezoneOverrideAtDoc(cfg, doc, time.Now())
 }
 
+// Scanning a segmented document avoids a full-body copy for large images.
+// Keep a short suffix so markers spanning adjacent writes are still seen.
+// Unicode escapes may encode the markers, so defer those to the JSON walk.
+type timezoneSurfaceProbe struct {
+	tail  string
+	found bool
+}
+
+func (p *timezoneSurfaceProbe) Write(b []byte) (int, error) {
+	if p.found {
+		return len(b), nil
+	}
+	const overlap = len("environment_context") - 1
+	head := min(len(b), overlap)
+	seam := p.tail + string(b[:head])
+	if payloadHasTimezoneSurface(b) || payloadHasTimezoneSurface([]byte(seam)) ||
+		bytes.Contains(b, []byte(`\u`)) || strings.Contains(seam, `\u`) {
+		p.found = true
+	} else if len(b) >= overlap {
+		p.tail = string(b[len(b)-overlap:])
+	} else {
+		p.tail = seam[max(len(seam)-overlap, 0):]
+	}
+	return len(b), nil
+}
+
 func ApplyTimezoneOverrideAtDoc(cfg *config.Config, doc *ojson.Doc, now time.Time) bool {
 	if doc == nil {
 		return false
+	}
+	if doc.Len() >= 64<<10 {
+		var probe timezoneSurfaceProbe
+		if _, err := doc.WriteTo(&probe); err == nil && !probe.found {
+			return false
+		}
 	}
 	changed := rewriteTimezoneValueDoc(doc, "", "", doc.Get("@this"), timezoneOverrideTarget{normalizeHomeOnly: true})
 	location := TimezoneOverrideLocation(cfg)

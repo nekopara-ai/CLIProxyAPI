@@ -118,7 +118,7 @@ type CredentialRefreshCheck struct {
 // CredentialCheck resolves the next refresh from the credential, config and
 // runtime override. An empty Next removes the credential from the refresh loop.
 func (p RefreshPolicy) CredentialCheck(a *Auth, now time.Time, interval time.Duration, background bool, caps RefreshCapabilities) CredentialRefreshCheck {
-	if a == nil || (background && !p.Background(a.Provider) && !caps.RetryBlocked) ||
+	if a == nil || (background && (a.Disabled || a.Status == StatusDisabled)) || (background && !p.Background(a.Provider) && !caps.RetryBlocked) ||
 		hasUnauthorizedAuthFailure(a) || hasDisabledInvalidGrantFailure(a) || hasClaudeAccountOnHoldDisabled(a) ||
 		authDisallowsRefresh(a) || a.AuthKind() == AuthKindAPIKey {
 		return CredentialRefreshCheck{}

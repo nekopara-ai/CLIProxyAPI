@@ -1617,7 +1617,7 @@ func TestFailFromErrorsCarriesStreamTruncatedCode(t *testing.T) {
 
 func TestUsageReporterTruncatedStreamKeepsClassificationOverCooldownRule(t *testing.T) {
 	const message = "upstream stream closed before finishReason"
-	rules := []config.RequestScopedErrorRule{{Status: http.StatusBadGateway, Match: []string{message}, Action: cliproxyauth.RequestScopedActionContinueAndCooldown}}
+	rules := []internalconfig.RequestScopedErrorRule{{Status: http.StatusBadGateway, Match: []string{message}, Action: cliproxyauth.RequestScopedActionContinueAndCooldown}}
 	auth := &cliproxyauth.Auth{Provider: "openai-compatibility", Metadata: map[string]any{"request_scoped_errors": rules}}
 	for _, ctx := range []context.Context{t.Context(), usage.WithHomeSelection(t.Context(), usage.HomeSelection{Model: "model"})} {
 		reporter := NewUsageReporter(ctx, auth.Provider, "model", auth)

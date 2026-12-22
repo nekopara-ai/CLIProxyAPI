@@ -133,6 +133,17 @@ func (e *AntigravityExecutor) obfuscateSensitiveWordsDoc(doc *ojson.Doc) bool {
 	return helps.ObfuscateSensitiveWordsInSystemInstructionDoc(doc, matcher)
 }
 
+// Capture the reverse map before replacing declarations. Wire names alone
+// cannot recover client names, and a retry must never share another turn's map.
+func (e *AntigravityExecutor) prepareAntigravityToolAliases(ctx context.Context, doc *ojson.Doc) context.Context {
+	if doc == nil || e.getSensitiveWordMatcher() == nil {
+		return ctx
+	}
+	aliases := helps.BuildAntigravityIdentityToolAliasMap(doc)
+	e.obfuscateSensitiveWordsDoc(doc)
+	return helps.WithResponsesToolAliasMap(ctx, aliases)
+}
+
 // Each Antigravity credential gets its own HTTP/1.1 connection pool. Sessions routed
 // to the same auth reuse that pool, while different OAuth identities never share a
 // TCP/TLS connection, matching the native client's one-credential process model.

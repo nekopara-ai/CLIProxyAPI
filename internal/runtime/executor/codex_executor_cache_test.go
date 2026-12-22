@@ -110,7 +110,7 @@ func TestCodexPromptCacheHeaderSessions(t *testing.T) {
 						Payload: []byte(`{"messages":[{"role":"user","content":"hello"}]}`),
 					}, cliproxyexecutor.Options{SourceFormat: from, Headers: http.Header{header: {id}}})
 					raw := []byte(`{"model":"gpt-6.3-astra","stream":true}`)
-					httpReq, body, err := (&CodexExecutor{}).cacheHelper(ctx, from, "https://example.com/responses", req, raw, nil, opts.Headers)
+					httpReq, body, _, err := (&CodexExecutor{}).cacheHelper(ctx, from, "https://example.com/responses", nil, req, req.Payload, raw, opts.Headers)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -185,7 +185,7 @@ func TestCodexPromptCacheHeaderSessionBeforePayloadRules(t *testing.T) {
 		_ = doc.Delete("prompt_cache_key")
 		return doc.Bytes()
 	})
-	_, body, err := (&CodexExecutor{}).cacheHelper(ctx, opts.SourceFormat, "https://example.com/responses", req, []byte(`{"model":"gpt-6.3-astra"}`), nil, opts.Headers)
+	_, body, _, err := (&CodexExecutor{}).cacheHelper(ctx, opts.SourceFormat, "https://example.com/responses", nil, req, req.Payload, []byte(`{"model":"gpt-6.3-astra"}`), opts.Headers)
 	if err != nil || calls != 1 || ojson.GetBytes(body, "prompt_cache_key").Exists() {
 		t.Fatalf("payload filter must run once and remain final: calls=%d body=%s err=%v", calls, body, err)
 	}

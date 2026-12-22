@@ -433,7 +433,7 @@ func TestIssue9069_LegacyAndCrossProviderMixedReasonsAndSingleReasonUnchanged(t 
 		staleOverloadExpiredToken := newIssue9069OverloadedAuth("expired-token-stale-overload", "codex", model, now.Add(-10*time.Minute), now.Add(-2*time.Minute))
 		staleOverloadExpiredToken.Metadata = map[string]any{
 			"access_token": "stale-token",
-			"expired":      now.Add(-1 * time.Minute).UTC().Format(time.RFC3339),
+			"expires_at":   now.Add(-1 * time.Minute).UTC().Format(time.RFC3339),
 		}
 
 		// Legacy path
@@ -454,7 +454,7 @@ func TestIssue9069_LegacyAndCrossProviderMixedReasonsAndSingleReasonUnchanged(t 
 		aExpired := newIssue9069OverloadedAuth("exptok-sched-1", "codex", schedModel, now.Add(-10*time.Minute), now.Add(-2*time.Minute))
 		aExpired.Metadata = map[string]any{
 			"access_token": "stale-token",
-			"expired":      now.Add(-1 * time.Minute).UTC().Format(time.RFC3339),
+			"expires_at":   now.Add(-1 * time.Minute).UTC().Format(time.RFC3339),
 		}
 		aQuota := newIssue9069QuotaAuth("exptok-sched-2", "codex", schedModel, now.Add(-1*time.Minute), now.Add(time.Hour))
 

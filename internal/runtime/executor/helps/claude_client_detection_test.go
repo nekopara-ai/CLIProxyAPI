@@ -459,7 +459,7 @@ func TestDetectClaudeCodeRequestAcceptsHelperIdentityWithEntrypoint(t *testing.T
 	encoded, _ := json.Marshal(identity)
 	payload := []byte(`{"model":"claude-haiku-4-5-20251001","max_tokens":1,"messages":[{"role":"user","content":"helper probe"}],"metadata":{"user_id":` + string(encoded) + `}}`)
 
-	detection := DetectClaudeCodeRequest(measuredClaudeCodeHelperHeaders(claudeCodeHelperBetaProfile(true)), payload, false)
+	detection := DetectClaudeCodeRequest(measuredClaudeCodeHelperHeaders(claudeCodeHelperBetaProfile(true), false), payload, false)
 	if !detection.Confirmed || !detection.HelperProfile {
 		t.Fatalf("detection = %#v, want cc_entrypoint helper identity to remain measurable", detection)
 	}

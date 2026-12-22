@@ -82,7 +82,7 @@ func (e *AntigravityExecutor) ExecuteStream(ctx context.Context, auth *cliproxya
 	ctx = helps.WithPayloadFinalizerObserver(helps.WithPayloadFinalizer(ctx, finalize), func(out []byte) {
 		reporter.SetTranslatedRequestMetadata(out, to.String())
 	})
-	e.obfuscateSensitiveWordsDoc(doc)
+	ctx = e.prepareAntigravityToolAliases(ctx, doc)
 	scrubAntigravityThoughtSignaturesDoc(ctx, doc, auth, selection.ID, opts, req)
 	sanitizeAntigravityGeminiRequestSignaturesDoc(selection.ID, doc)
 

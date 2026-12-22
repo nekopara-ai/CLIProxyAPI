@@ -15,7 +15,7 @@ import (
 // ordinary tool text. It cannot authenticate ciphertext or establish its owner.
 // Malformed tool/compaction state must not be silently dropped from a session.
 func ValidateCodexEncryptedInput(body []byte) error {
-	for index, item := range ojson.GetBytes(body, "input").Array() {
+	for index, item := range ojson.GetBytesNoCopy(body, "input").Array() {
 		path := fmt.Sprintf("input[%d]", index)
 		switch item.Get("type").String() {
 		case "compaction":
