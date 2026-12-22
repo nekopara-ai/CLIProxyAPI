@@ -50,6 +50,8 @@ type Candidate struct {
 	Probability float64 `json:"probability"`
 }
 type Classification struct {
+	Engine        string      `json:"engine,omitempty"`
+	Decision      string      `json:"decision,omitempty"`
 	Prediction    string      `json:"prediction,omitempty"`
 	Probability   *float64    `json:"probability,omitempty"`
 	UsedOutputs   int         `json:"used_outputs"`

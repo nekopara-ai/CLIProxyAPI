@@ -47,3 +47,20 @@ func TestFingerprintDecisionModeInheritance(t *testing.T) {
 		}
 	}
 }
+
+func TestFingerprintEngineConfigV8(t *testing.T) {
+	for _, tc := range []struct {
+		fields string
+		valid  bool
+	}{
+		{"engine: dubias", true},
+		{"engine: modeltrace, bank-file: bank.json", true},
+		{"engine: dubias, bank-file: bank.json", false},
+		{"engine: unknown", false},
+	} {
+		cfg, err := ParseConfigBytes([]byte("config-version: 8\ncredentials:\n  fingerprint: {enabled: true, " + tc.fields + "}\n"))
+		if (err == nil) != tc.valid || (err == nil && cfg.Fingerprint.Engine == "") {
+			t.Fatalf("fingerprint configuration %q, err=%v", tc.fields, err)
+		}
+	}
+}

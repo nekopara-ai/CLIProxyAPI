@@ -168,6 +168,9 @@ access:
 # credentials:
 #   fingerprint:
 #     enabled: true
+#     # Omit engine or use modeltrace for the original fixed questions and optional bank-file.
+#     # dubias uses three randomized challenges and a pinned offline detector.
+#     engine: dubias
 #     # Keep the complete reference-bank classifier, but reject only Luna
 #     # predictions. This also supports targets absent from the bank.
 #     decision-mode: reject-luna

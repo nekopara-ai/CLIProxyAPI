@@ -166,7 +166,22 @@ func policyFor(cfg *config.Config, a *coreauth.Auth) (config.FingerprintPolicy, 
 func masterEnabled(cfg *config.Config) bool {
 	return cfg != nil && cfg.Fingerprint.Enabled != nil && *cfg.Fingerprint.Enabled
 }
+
+// An engine update invalidates in-flight work and marks old results stale.
+// Keep the original scheduling signature so an update never forces a fleet
+// of paid probes or shortens an existing cooldown.
 func signature(cfg *config.Config, a *coreauth.Auth, p config.FingerprintPolicy) string {
+	return resultSignature(cfg, scheduleSignature(cfg, a, p))
+}
+
+func resultSignature(cfg *config.Config, stamp string) string {
+	if cfg.Fingerprint.Engine == config.FingerprintEngineDubias {
+		return stamp + "/" + dubiasRevision
+	}
+	return stamp
+}
+
+func scheduleSignature(cfg *config.Config, a *coreauth.Auth, p config.FingerprintPolicy) string {
 	raw, _ := json.Marshal([]any{identity(a), a.ProxyURL, a.Attributes, cfg.ProxyURL, cfg.TimezoneOverride, filePolicy(cfg, a), a.Metadata["timezone_override"], a.Metadata["headers"], p, cfg.Fingerprint.BankFile, masterEnabled(cfg)})
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
@@ -468,8 +483,9 @@ func (m *Monitor) tick(ctx context.Context) {
 			m.mu.Unlock()
 			continue
 		}
-		stamp := signature(cfg, a, p)
-		models := syncModels(s, p, stamp, now)
+		schedule := scheduleSignature(cfg, a, p)
+		stamp := resultSignature(cfg, schedule)
+		models := syncModels(s, p, schedule, now)
 		models = m.filterAvailable(s, a, p, models, now)
 		if len(models) == 0 {
 			m.mu.Unlock()
@@ -490,7 +506,7 @@ func (m *Monitor) tick(ctx context.Context) {
 		go func(a *coreauth.Auth, p config.FingerprintPolicy, stamp string) {
 			defer m.wg.Done()
 			defer cancel()
-			m.run(runCtx, a, p, stamp, models)
+			m.run(runCtx, a, p, stamp, models, cfg.Fingerprint)
 		}(a, p, stamp)
 	}
 }
@@ -534,7 +550,7 @@ func (m *Monitor) reserve(a *coreauth.Auth, p config.FingerprintPolicy) bool {
 	s.RequestsToday++
 	return m.saveLocked() == nil
 }
-func (m *Monitor) run(ctx context.Context, a *coreauth.Auth, p config.FingerprintPolicy, stamp string, models []string) {
+func (m *Monitor) run(ctx context.Context, a *coreauth.Auth, p config.FingerprintPolicy, stamp string, models []string, settings config.FingerprintConfig) {
 	key := authKey(a)
 	results := []ModelResult{}
 	defer func() {
@@ -558,7 +574,7 @@ func (m *Monitor) run(ctx context.Context, a *coreauth.Auth, p config.Fingerprin
 		}
 	})
 	// Loading a bank is deliberately outside the state mutex. Runtime bank paths may be reloaded.
-	bank, err := LoadBank(m.cfg().Fingerprint.BankFile)
+	bank, err := loadDetector(settings)
 	if err != nil {
 		m.finish(a, p, nil, models, "reference_bank_unavailable", stamp)
 		return
@@ -583,8 +599,10 @@ func (m *Monitor) run(ctx context.Context, a *coreauth.Auth, p config.Fingerprin
 		requestError := false
 		if decisionMode(p) == config.FingerprintDecisionExact && !bank.HasModel(expected) {
 			r.Error = "model_not_in_reference_bank"
+		} else if questions, errQuestions := bank.challenges(); errQuestions != nil {
+			r.Error = "challenge_generation_failed"
 		} else {
-			for i, prompt := range Prompts {
+			for i, question := range questions {
 				for attempt := 0; attempt <= *p.QuestionRetries; attempt++ {
 					latest := m.currentAuth(a, stamp)
 					if ctx.Err() != nil || latest == nil {
@@ -612,7 +630,7 @@ func (m *Monitor) run(ctx context.Context, a *coreauth.Auth, p config.Fingerprin
 						requestError = true
 						break
 					}
-					text, probeErr := m.probe(ctx, latest, model, prompt)
+					text, probeErr := m.probe(ctx, latest, model, question.Prompt)
 					var local *coreauth.DiagnosticUnavailable
 					if errors.As(probeErr, &local) {
 						m.refundReservation(a)
@@ -657,8 +675,13 @@ func (m *Monitor) run(ctx context.Context, a *coreauth.Auth, p config.Fingerprin
 						requestError = true
 						break
 					}
-					answer := Answer{text, ExpectedCounts[i]}
-					one := bank.Classify([]Answer{answer})
+					answer := Answer{Text: text, ExpectedCount: question.ExpectedCount}
+					one, errAnswer := bank.analyze([]Answer{answer})
+					if errAnswer != nil {
+						r.Error = "fingerprint_scoring_failed"
+						requestError = true
+						break
+					}
 					if one.UsedOutputs > 0 {
 						answers = append(answers, answer)
 						break
@@ -676,8 +699,11 @@ func (m *Monitor) run(ctx context.Context, a *coreauth.Auth, p config.Fingerprin
 				}
 				m.mu.Unlock()
 			}
-			r.Classification = bank.Classify(answers)
-			if r.Deferred != nil && r.Error == "" {
+			classification, errScore := bank.analyze(answers)
+			r.Classification = classification
+			if errScore != nil || r.Error == "fingerprint_scoring_failed" {
+				r.Status, r.Error = "error", "fingerprint_scoring_failed"
+			} else if r.Deferred != nil && r.Error == "" {
 				r.Status, r.Error = "deferred", ""
 				r.Prediction, r.Probability = "", nil
 			} else if r.UsedOutputs < 3 {
@@ -688,6 +714,8 @@ func (m *Monitor) run(ctx context.Context, a *coreauth.Auth, p config.Fingerprin
 				r.Prediction, r.Probability, r.Candidates = "", nil, nil
 			} else if requestError {
 				r.Status = "error"
+			} else if r.Decision == "not_model" {
+				r.Status, r.Error = "inconclusive", "not_model"
 			} else if r.Probability == nil || *r.Probability < *p.Confidence {
 				r.Status = "inconclusive"
 				r.Error = "low_confidence"

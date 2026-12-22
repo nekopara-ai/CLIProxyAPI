@@ -3,6 +3,7 @@ module github.com/router-for-me/CLIProxyAPI/v8
 go 1.26.10
 
 require (
+	github.com/Ikaleio/dubias/sdk/go v0.4.0
 	github.com/MoeForge/moego v0.1.0-alpha.6
 	github.com/andybalholm/brotli v1.0.6
 	github.com/atotto/clipboard v0.1.4
@@ -121,3 +122,7 @@ require (
 	google.golang.org/protobuf v1.34.1
 	gopkg.in/ini.v1 v1.67.0 // indirect
 )
+
+// Keep the existing zstd window limits for captured requests. Dubias v0.4.0
+// pulls v1.18.4, which fails TestCaptureRequestInfoDoesNotDecodeASingleSegmentBomb.
+exclude github.com/klauspost/compress v1.18.4
