@@ -15,7 +15,32 @@ import (
 // ordinary tool text. It cannot authenticate ciphertext or establish its owner.
 // Malformed tool/compaction state must not be silently dropped from a session.
 func ValidateCodexEncryptedInput(body []byte) error {
-	for index, item := range ojson.GetBytesNoCopy(body, "input").Array() {
+	return validateCodexEncryptedItems(ojson.GetBytesNoCopy(body, "input").Array())
+}
+
+// ValidateCodexEncryptedInputDoc checks the finalized HTTP document before
+// compression and streaming, without serializing the entire request.
+func ValidateCodexEncryptedInputDoc(doc *ojson.Doc, items []ojson.Result) error {
+	if doc == nil {
+		return nil
+	}
+	// ID normalization may remove reasoning entries, but cannot introduce
+	// encrypted carriers. Use the snapshot only to rule out their presence.
+	// Validate actual carriers at their final indices in the finalized doc.
+	if items != nil {
+		for _, item := range items {
+			switch item.Get("type").String() {
+			case "compaction", "function_call_output", "custom_tool_call_output":
+				return validateCodexEncryptedItems(doc.Get("input").Array())
+			}
+		}
+		return nil
+	}
+	return validateCodexEncryptedItems(doc.Get("input").Array())
+}
+
+func validateCodexEncryptedItems(items []ojson.Result) error {
+	for index, item := range items {
 		path := fmt.Sprintf("input[%d]", index)
 		switch item.Get("type").String() {
 		case "compaction":

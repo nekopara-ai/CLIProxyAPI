@@ -18,6 +18,9 @@ type CredentialPolicy struct {
 }
 
 const (
+	FingerprintEngineModelTrace = "modeltrace"
+	FingerprintEngineDubias     = "dubias"
+
 	// FingerprintDecisionExact requires the classifier prediction to equal the
 	// configured expected model. It remains available for legacy policies.
 	FingerprintDecisionExact = "exact"
@@ -45,6 +48,7 @@ type FingerprintPolicy struct {
 }
 
 type FingerprintConfig struct {
+	Engine              string `yaml:"engine,omitempty" json:"engine,omitempty"`
 	FingerprintPolicy   `yaml:",inline"`
 	Workers             int    `yaml:"workers,omitempty" json:"workers,omitempty"`
 	StartupDelaySeconds int    `yaml:"startup-delay-seconds,omitempty" json:"startup-delay-seconds,omitempty"`
@@ -167,6 +171,15 @@ func (c *Config) ValidateCredentialPolicies() error {
 	}
 	if err := c.Fingerprint.FingerprintPolicy.Validate(); err != nil {
 		return err
+	}
+	switch c.Fingerprint.Engine {
+	case "", FingerprintEngineModelTrace:
+	case FingerprintEngineDubias:
+		if c.Fingerprint.BankFile != "" {
+			return fmt.Errorf("fingerprint.bank-file is only supported by the modeltrace engine")
+		}
+	default:
+		return fmt.Errorf("fingerprint.engine must be %q or %q", FingerprintEngineModelTrace, FingerprintEngineDubias)
 	}
 	if c.Fingerprint.Workers < 0 || c.Fingerprint.Workers > 32 {
 		return fmt.Errorf("fingerprint.workers must be between 0 and 32")
