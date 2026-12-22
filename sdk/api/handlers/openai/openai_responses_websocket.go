@@ -1314,6 +1314,7 @@ requestLoop:
 				}
 			}
 			cliCtx = cliproxyexecutor.WithLocalWebsocketTurnTracker(cliCtx)
+			cliCtx = cliproxyexecutor.WithDuplexWebsocketTerminalErrorTracker(cliCtx)
 			cliCtx = cliproxyexecutor.WithWebsocketInputEpoch(cliCtx, &inputEpoch, msgEpoch)
 			if duplexInput != nil && !forceHTTPReplay {
 				cliCtx = cliproxyexecutor.WithWebsocketInput(cliCtx, duplexInput)
@@ -1365,6 +1366,7 @@ requestLoop:
 				preserveNativeOutput.Store(false)
 				codexDuplexStream.Store(false)
 				cliproxyexecutor.ResetLocalWebsocketTurn(cliCtx)
+				cliproxyexecutor.ResetDuplexWebsocketTerminalErrorTracker(cliCtx)
 				authID = strings.TrimSpace(authID)
 				if authID == "" || h == nil || h.AuthManager == nil {
 					return
@@ -1430,6 +1432,17 @@ requestLoop:
 				if coreauth.IsContinuityTerminatedError(errMsg.Error) {
 					return false
 				}
+				if codexDuplexStream.Load() &&
+					!cliproxyexecutor.LocalWebsocketTurnExecuted(cliCtx) &&
+					downstreamCommitted.Load() &&
+					isResponsesWebsocketQuotaOrCooldownError(errMsg.Error) {
+					if !turnDisconnectState.hasAlternativeTarget(h, lastAttemptedAuthID) {
+						return false
+					}
+					replayClosing.Store(true)
+					replayedPinnedAuthFailure = true
+					return true
+				}
 				if !attemptNativeWebsocket || !pinnedAuthAttempted {
 					return false
 				}
@@ -1493,6 +1506,9 @@ requestLoop:
 					preserveCompletionOutput: preserveNativeOutput.Load,
 					duplexStream: func() bool {
 						return codexDuplexStream.Load() && !cliproxyexecutor.LocalWebsocketTurnExecuted(cliCtx)
+					},
+					duplexTerminalErrorChunk: func(chunkSeq uint64) bool {
+						return cliproxyexecutor.IsDuplexWebsocketTerminalErrorChunk(cliCtx, chunkSeq)
 					},
 					toolCacheTurn:      attemptToolCacheTurn,
 					suppressError:      suppressReplayableError,
