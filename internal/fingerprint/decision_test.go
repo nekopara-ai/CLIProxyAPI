@@ -52,23 +52,34 @@ func TestDecisionModes(t *testing.T) {
 	}
 }
 
-func TestRejectLunaStillRequiresConfidenceAndCompleteAnswers(t *testing.T) {
-	for _, incomplete := range []bool{false, true} {
-		h := setup(t)
-		h.cfg.Fingerprint.DecisionMode = ptr(config.FingerprintDecisionRejectLuna)
-		h.cfg.Fingerprint.Models = []string{"gpt-6.1-sol"}
-		h.answers["gpt-6.1-sol"] = append([]Answer{}, h.answers["gpt-6-sol"]...)
-		want := "inconclusive"
-		if incomplete {
-			h.answers["gpt-6.1-sol"][1].Text = ""
-			want = "pending"
-		} else {
+func TestRejectLunaAppliesConfidenceOnlyToLuna(t *testing.T) {
+	const model = "gpt-6.1-sol"
+	for _, tc := range []struct {
+		name, answers, status string
+		incomplete            bool
+	}{
+		{"non-luna", "gpt-6-sol", "match", false},
+		{"luna", "gpt-5.6-luna", "inconclusive", false},
+		{"incomplete", "gpt-6-sol", "pending", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := setup(t)
+			h.cfg.Fingerprint.DecisionMode = ptr(config.FingerprintDecisionRejectLuna)
+			h.cfg.Fingerprint.Models = []string{model}
 			h.cfg.Fingerprint.Confidence = ptr(1.0)
-		}
-		h.cycle()
-		s := h.m.Snapshot(h.a)
-		if s.Results[0].Status != want || h.m.Allowed(h.a, "gpt-6.1-sol") {
-			t.Fatalf("%+v", s)
-		}
+			h.answers[model] = append([]Answer{}, h.answers[tc.answers]...)
+			if tc.incomplete {
+				h.answers[model][1].Text = ""
+			}
+			h.cycle()
+			s := h.m.Snapshot(h.a)
+			r := s.Results[0]
+			if r.Status != tc.status || h.m.Allowed(h.a, model) != (tc.status == "match") {
+				t.Fatalf("%+v", s)
+			}
+			if !tc.incomplete && (r.Probability == nil || *r.Probability >= *h.cfg.Fingerprint.Confidence) {
+				t.Fatalf("sample is not below the threshold: %+v", r)
+			}
+		})
 	}
 }

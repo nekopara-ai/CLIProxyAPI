@@ -172,7 +172,8 @@ access:
 #     # dubias uses three randomized challenges and a pinned offline detector.
 #     engine: dubias
 #     # Keep the complete reference-bank classifier, but reject only Luna
-#     # predictions. This also supports targets absent from the bank.
+#     # predictions. Other predictions pass even below the confidence threshold.
+#     # This also supports targets absent from the bank.
 #     decision-mode: reject-luna
 #     models: [gpt-5.6-sol, gpt-6-sol, gpt-6-astra, gpt-6.1-sol]
 #     state-file: .fingerprint-state

@@ -24,7 +24,8 @@ const (
 	// FingerprintDecisionExact requires the classifier prediction to equal the
 	// configured expected model. It remains available for legacy policies.
 	FingerprintDecisionExact = "exact"
-	// FingerprintDecisionRejectLuna accepts any confident non-Luna prediction.
+	// FingerprintDecisionRejectLuna accepts any non-Luna prediction, even
+	// below the confidence threshold.
 	// This is useful for models that are not yet present in the reference bank.
 	FingerprintDecisionRejectLuna = "reject-luna"
 )

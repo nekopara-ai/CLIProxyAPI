@@ -716,7 +716,7 @@ func (m *Monitor) run(ctx context.Context, a *coreauth.Auth, p config.Fingerprin
 				r.Status = "error"
 			} else if r.Decision == "not_model" {
 				r.Status, r.Error = "inconclusive", "not_model"
-			} else if r.Probability == nil || *r.Probability < *p.Confidence {
+			} else if r.Probability == nil || (*r.Probability < *p.Confidence && requiresConfidence(p, r.Prediction)) {
 				r.Status = "inconclusive"
 				r.Error = "low_confidence"
 			} else if accepted, reason := acceptsPrediction(p, expected, r.Prediction); !accepted {

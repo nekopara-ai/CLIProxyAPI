@@ -111,16 +111,18 @@ operator-controlled secret file, not a business client's key or command-line val
 - A usable answer contains at least max(80, ceil(expected count × 0.55)) parsed
   numbers. All three questions are required for a verdict, even when legacy
   `minimum-answers` configuration is lower.
-- The default `reject-luna` decision mode passes a high-scoring non-Luna
-  prediction. `exact` mode instead requires `expected-models[requested]` (or
-  the requested name) to match; an unknown expected label is an error in that mode.
+- The default `reject-luna` decision mode passes any non-Luna prediction, even
+  below the confidence threshold. `exact` mode instead requires
+  `expected-models[requested]` (or the requested name) to match; an unknown
+  expected label is an error in that mode.
 - A sufficiently confident mismatch immediately excludes only that
   **credential + resolved upstream model**. Healthy sibling models, models omitted
   from monitoring and other credentials are unaffected. Routing aliases are
   checked after upstream-model resolution.
 - Incomplete outputs remain pending with no prediction or probability. They
   preserve prior eligibility and never restore a blocked model. Configuration
-  errors and complete low-confidence results remain separate blocking states.
+  errors remain a separate blocking state, as do complete low-confidence results
+  in `exact` mode or with a Luna prediction.
 - After a model's cooldown, only its diagnostic traffic resumes. Its own fresh
   successful test restores it immediately, without waiting for other models. A
   new mismatch restarts only its cooldown. Errors and inconclusive results never
@@ -153,12 +155,14 @@ backups and management access as credential operational data.
 ## Decision modes
 
 The default `reject-luna` mode keeps the existing three-question prompts, number
-parsing, reference-bank feature extraction, candidate probabilities, and
-confidence threshold unchanged. A complete high-confidence result passes when
-the classifier prediction is any non-Luna label and blocks when the prediction
-contains `luna`. The requested model name does not need to be present in the
-reference bank, so targets such as `gpt-6.1-sol` can be monitored immediately.
-Set `decision-mode: exact` to retain the legacy requested-model equality check.
+parsing, reference-bank feature extraction, and candidate probabilities
+unchanged. A complete result passes when the classifier prediction is any
+non-Luna label and blocks when the prediction contains `luna`. Closely related
+models can split the probability between them, so the confidence threshold does
+not hold back a non-Luna prediction. The requested model name does not need to be
+present in the reference bank, so targets such as `gpt-6.1-sol` can be monitored
+immediately. Set `decision-mode: exact` to retain the legacy requested-model
+equality check.
 
 ## Statistical limitations and attribution
 

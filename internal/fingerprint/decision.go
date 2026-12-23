@@ -21,6 +21,14 @@ func isLunaPrediction(model string) bool {
 	return strings.Contains(strings.ToLower(strings.TrimSpace(model)), "luna")
 }
 
+// requiresConfidence reports whether a below-threshold probability withholds the
+// verdict. reject-luna only screens out Luna, and closely related models split the
+// probability between them, so a non-Luna prediction passes at any probability.
+func requiresConfidence(p config.FingerprintPolicy, prediction string) bool {
+	return decisionMode(p) != config.FingerprintDecisionRejectLuna ||
+		strings.TrimSpace(prediction) == "" || isLunaPrediction(prediction)
+}
+
 func acceptsPrediction(p config.FingerprintPolicy, expected, prediction string) (bool, string) {
 	if strings.TrimSpace(prediction) == "" {
 		return false, "fingerprint_unverified"

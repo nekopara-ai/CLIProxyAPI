@@ -13,7 +13,7 @@ Only three valid replies with a calibrated score can produce a verdict.
 An incomplete round keeps the existing pending semantics. A complete
 `not_model` result is inconclusive and blocks that model pending a retry.
 A score ranks models in the reference set and does not prove identity.
-`reject-luna` still accepts any confident non-Luna prediction.
+`reject-luna` accepts any non-Luna prediction, even below the threshold.
 Use `exact` for comparisons with the expected model ID.
 
 No credentials, prompts or replies are sent to the website. There is no

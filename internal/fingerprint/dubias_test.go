@@ -82,14 +82,16 @@ func TestDubiasMonitor(t *testing.T) {
 		{"wrong-version", "exact", "mismatch", "", 3},
 		{"incomplete", "reject-luna", "pending", "insufficient_valid_answers", 2},
 		{"sorted", "reject-luna", "inconclusive", "not_model", 2},
-		{"confidence", "reject-luna", "inconclusive", "low_confidence", 2},
+		{"confidence", "reject-luna", "match", "", 2},
+		{"confidence-luna", "reject-luna", "inconclusive", "low_confidence", 0},
+		{"confidence-exact", "exact", "inconclusive", "low_confidence", 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := setup(t)
 			p := &h.cfg.Fingerprint
 			p.Engine, p.Models, p.DecisionMode = "dubias", []string{model}, &tc.mode
 			p.Confidence, p.RetainAnswers = ptr(0.5), ptr(true)
-			if tc.name == "confidence" {
+			if strings.HasPrefix(tc.name, "confidence") {
 				p.Confidence = ptr(1.0)
 			}
 			var prompts []string
