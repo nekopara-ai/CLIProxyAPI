@@ -1023,7 +1023,9 @@ func (a *Auth) AccountInfo() (string, string) {
 	if a == nil {
 		return "", ""
 	}
-	switch a.AuthKind() {
+	baseauth.MetadataMu.RLock()
+	defer baseauth.MetadataMu.RUnlock()
+	switch a.authKindLocked() {
 	case AuthKindOAuth:
 		if a.Metadata != nil {
 			if v, ok := a.Metadata["email"].(string); ok {
@@ -1043,7 +1045,7 @@ func (a *Auth) AccountInfo() (string, string) {
 		}
 		return "oauth", ""
 	case AuthKindAPIKey:
-		if apiKey := authAttribute(a, AttributeAPIKey); apiKey != "" {
+		if apiKey := authAttributeLocked(a, AttributeAPIKey); apiKey != "" {
 			return "api_key", apiKey
 		}
 		return "api_key", ""
@@ -1054,6 +1056,12 @@ func (a *Auth) AccountInfo() (string, string) {
 
 // IsCodexUseSIWC reports whether a Codex auth record is configured to use its nested "siwc" section.
 func IsCodexUseSIWC(a *Auth) bool {
+	baseauth.MetadataMu.RLock()
+	defer baseauth.MetadataMu.RUnlock()
+	return isCodexUseSIWCLocked(a)
+}
+
+func isCodexUseSIWCLocked(a *Auth) bool {
 	if a == nil {
 		return false
 	}
@@ -1396,6 +1404,25 @@ func (a *Auth) SIWCExpirationTime() (time.Time, bool) {
 	return time.Time{}, false
 }
 
+func codexOuterLastRefresh(a *Auth) time.Time {
+	if a == nil {
+		return time.Time{}
+	}
+	metaLast, hasMetaLast := authLastRefreshTimestamp(a)
+	if a.Metadata != nil {
+		if siwcMap, ok := a.Metadata["siwc"].(map[string]any); ok && len(siwcMap) > 0 {
+			if hasMetaLast {
+				return metaLast
+			}
+			return time.Time{}
+		}
+	}
+	if hasMetaLast && metaLast.After(a.LastRefreshedAt) {
+		return metaLast
+	}
+	return a.LastRefreshedAt
+}
+
 // CodexOuterNeedsRefresh evaluates the outer credential refresh due time and whether it needs refresh at now.
 func CodexOuterNeedsRefresh(a *Auth, now time.Time) (dueAt time.Time, hasRefresh bool, needsRefresh bool) {
 	if a == nil {
@@ -1424,18 +1451,13 @@ func CodexOuterNeedsRefresh(a *Auth, now time.Time) (dueAt time.Time, hasRefresh
 		return now, true, true
 	}
 
-	var lastRefresh time.Time
-	if ts, ok := authLastRefreshTimestamp(a); ok && !ts.IsZero() {
-		lastRefresh = ts
-	} else {
-		lastRefresh = a.LastRefreshedAt
-	}
+	lastRefresh := codexOuterLastRefresh(a)
 	expiry, hasExpiry := a.OuterExpirationTime()
 
 	if pref := authPreferredInterval(a); pref > 0 {
 		candidates := make([]time.Time, 0, 2)
 		if hasExpiry && !expiry.IsZero() {
-			candidates = append(candidates, expiry.Add(-pref))
+			candidates = append(candidates, expiryRefreshDue(lastRefresh, expiry, pref))
 		}
 		if lastRefresh.IsZero() {
 			return now, true, true
@@ -1475,7 +1497,7 @@ func CodexOuterNeedsRefresh(a *Auth, now time.Time) (dueAt time.Time, hasRefresh
 		return time.Time{}, false, false
 	}
 	if hasExpiry && !expiry.IsZero() {
-		due := expiry.Add(-*lead)
+		due := expiryRefreshDue(lastRefresh, expiry, *lead)
 		if !due.After(now) {
 			return now, true, true
 		}
@@ -1533,9 +1555,10 @@ func codexSIWCNeedsRefresh(a *Auth, now time.Time, managedByHome bool) (dueAt ti
 		if !hasExpiry {
 			expiry, hasExpiry = a.SIWCExpirationTime()
 		}
+		lastRefresh, okLast := lookupMetadataTime(siwcMap, "last_refresh", "lastRefresh")
 		if hasExpiry && !expiry.IsZero() {
-			due = expiry.Add(-CodexSIWCRefreshLead)
-		} else if lastRefresh, okLast := lookupMetadataTime(siwcMap, "last_refresh", "lastRefresh"); okLast && !lastRefresh.IsZero() {
+			due = expiryRefreshDue(lastRefresh, expiry, CodexSIWCRefreshLead)
+		} else if okLast && !lastRefresh.IsZero() {
 			due = lastRefresh.Add(CodexSIWCRefreshLead)
 		}
 	}

@@ -2,6 +2,7 @@ package helps
 
 import (
 	"context"
+	"net/http"
 	"reflect"
 	"strings"
 	"sync"
@@ -89,10 +90,51 @@ func NewPayloadFinalizerWithSourceModels(cfg *config.Config, executor, model, pr
 	return newPayloadFinalizer(cfg, executor, model, protocol, root, original, nil, req, opts, nil, append([]string(nil), sourceModels...))
 }
 
+// payloadMatchHeaders supplies a server-only selector for each attempt.
+// The pseudo-header exists only in the rule matcher, never on the wire.
+func payloadMatchHeaders(in http.Header, executor string, auth *cliproxyauth.Auth) http.Header {
+	const field = ":codex-plan"
+	const fallback = ":codex-unclassified-token-sha256"
+	h := in.Clone()
+	for k := range h {
+		if strings.EqualFold(strings.TrimSpace(k), field) || strings.EqualFold(strings.TrimSpace(k), fallback) {
+			delete(h, k)
+		}
+	}
+	if !isCodexTargetExecutor(executor) || auth == nil || auth.Provider != "codex" {
+		return h
+	}
+	plan := strings.ToLower(strings.TrimSpace(auth.Attributes["plan_type"]))
+	// A legacy credential may have no local plan. Match a verified token
+	// fingerprint only until it rotates or gains explicit plan metadata.
+	if _, ok := auth.Metadata["plan_type"]; !ok && (plan == "" || plan == "free") {
+		if id := authAccessTokenSHA256(auth); id != "" {
+			if h == nil {
+				h = make(http.Header)
+			}
+			h[fallback] = []string{id}
+		}
+	}
+	if plan == "" {
+		return h
+	}
+	if raw, ok := auth.Metadata["plan_type"]; ok {
+		value, valid := raw.(string)
+		if !valid || !strings.EqualFold(strings.TrimSpace(value), plan) {
+			return h
+		}
+	}
+	if h == nil {
+		h = make(http.Header)
+	}
+	h[field] = []string{plan}
+	return h
+}
+
 func newPayloadFinalizer(cfg *config.Config, executor, model, protocol, root string, original []byte, originalDoc *ojson.Doc, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, auth *cliproxyauth.Auth, sourceModels []string) PayloadFinalizer {
 	requestedModel := PayloadRequestedModel(opts, req.Model)
 	requestPath := PayloadRequestPath(opts)
-	headers := opts.Headers.Clone()
+	headers := payloadMatchHeaders(opts.Headers, executor, auth)
 	hasMatchingAny, hasMatchingDefault := payloadRuleMatchSummary(cfg, model, protocol, opts.SourceFormat.String(), requestedModel, headers, sourceModels...)
 	var source []byte
 	var toolsState originalToolsState
