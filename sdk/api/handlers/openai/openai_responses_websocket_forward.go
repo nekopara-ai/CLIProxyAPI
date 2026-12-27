@@ -381,15 +381,14 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 							return completedOutput, completedResponseID, sortedStringSet(pendingToolCallIDs), payloadErrMsg, nil
 						}
 					}
-				} else if isResponsesWebsocketCompletionEvent(eventType) || eventType == "response.incomplete" {
+				} else if isResponsesWebsocketCompletionEvent(eventType) {
 					// response.incomplete ends the turn too. Codex uses it, with
 					// reason "interrupted", to acknowledge response.interrupt. Closing
 					// the client socket here would block the follow-up request.
 					completed = true
 					turnEnded = true
-					if isResponsesWebsocketCompletionEvent(eventType) {
-						sawCompletionEvent = true
-					} else {
+					sawCompletionEvent = true
+					if eventType == "response.incomplete" {
 						var incompleteDoc *ojson.Doc
 						if refusalDoc := ojson.NewDoc(payloads[i]); sanitizeResponsesContentFilterRefusalDoc(refusalDoc) {
 							incompleteDoc = refusalDoc
