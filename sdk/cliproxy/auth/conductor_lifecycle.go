@@ -1019,7 +1019,7 @@ func (m *Manager) updateInternalLockedWithOptions(ctx context.Context, base, aut
 		// runtime state is not diverged from the newer credential on disk.
 		if errors.Is(errPersist, ErrCodexAuthKindConflict) {
 			m.mu.Unlock()
-			return nil, false, baseSuperseded, false, errPersist
+			return nil, false, baseSuperseded, false, false, errPersist
 		}
 		// Ordinary persistence failures remain non-fatal, but never silent.
 		log.WithFields(log.Fields{"auth_id": auth.ID, "credential": auth.ID, "provider": auth.Provider}).Warnf("failed to persist updated auth %s (%s): %v", auth.Provider, auth.ID, errPersist)
