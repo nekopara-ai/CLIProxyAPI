@@ -506,6 +506,9 @@ func (m *Manager) wrapStreamResultWithCancelAndAuthResolver(ctx context.Context,
 					poolModel = resultModel
 				}
 				upstreamErr = m.AnnotateMidStreamOverloadRetryAfter(ctx, poolProviders, poolModel, opts, active.ID, upstreamErr)
+				if !shouldSkipCredentialCooldown(result.Error) {
+					upstreamErr = m.ReconcilePoolCooldownTerminalError(ctx, poolProviders, poolModel, opts, active.ID, upstreamErr)
+				}
 				if okAction && !isRequestTerminatedError(upstreamErr) {
 					if isRequestScopedStop(action, okAction) {
 						if !isRequestStopError(upstreamErr) && !isAntigravityTerminalPolicyStopError(provider, upstreamErr) {
