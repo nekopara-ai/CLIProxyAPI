@@ -1361,7 +1361,11 @@ func (a *Auth) OuterExpirationTime() (time.Time, bool) {
 		provider = strings.ToLower(authMetadataString(a, "type"))
 	}
 	if provider == "codex" && tokenStr != "" && !strings.Contains(tokenStr, ".") && authRefreshToken(a) == "" {
-		if _, hasLegacyExpiry := meta["expired"]; hasLegacyExpiry {
+		if legacy, hasLegacyExpiry := meta["expired"]; hasLegacyExpiry {
+			// A parsed zero is an explicit invalid expiry, not a stale timestamp.
+			if expiry, ok := parseTimeValue(legacy); ok && expiry.IsZero() {
+				return expiry, true
+			}
 			meta = maps.Clone(meta)
 			delete(meta, "expired")
 		}

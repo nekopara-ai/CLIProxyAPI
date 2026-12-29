@@ -1202,10 +1202,16 @@ func TestManagerModifyAndUpdateReconcileLastRefresh_Issue9385(t *testing.T) {
 		upd.NextRefreshAfter = explicitNext
 		delete(upd.Metadata, "last_refresh")
 
-		updated, errUpd := m.UpdateRefreshedAuth(ctx, reg, upd)
-		if errUpd != nil {
-			t.Fatalf("UpdateRefreshedAuth(disabled clone) error = %v", errUpd)
+		// The fork stops refresh commits for disabled credentials. The merge
+		// helper still needs to reconcile a replacement snapshot correctly.
+		if _, errUpd := m.UpdateRefreshedAuth(ctx, reg, upd); errUpd == nil {
+			t.Fatal("UpdateRefreshedAuth unexpectedly accepted a disabled credential")
 		}
+		current, ok := m.GetByID(reg.ID)
+		if !ok || !current.Disabled || CredentialsChanged(reg, current) || current.RefreshFailures != reg.RefreshFailures || !current.NextRefreshAfter.Equal(reg.NextRefreshAfter) {
+			t.Fatal("rejected refresh changed the stored credential or its backoff")
+		}
+		updated := MergeRefreshedAuth(reg, current, upd)
 		if updated.RefreshFailures != 0 {
 			t.Fatalf("disabled refresh replacement with explicit NextRefreshAfter kept stale RefreshFailures=%d, want 0", updated.RefreshFailures)
 		}
