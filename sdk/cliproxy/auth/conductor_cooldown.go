@@ -3081,7 +3081,8 @@ func applyCredentialResult(ctx context.Context, auth *Auth, result Result, model
 					recordAntigravityCreditsRetryHint(state.LastError, result)
 					// Keep explicit Codex deadlines distinct from the local fallback
 					// that an operator can bypass during credential recovery.
-					if auth.Provider == "codex" && isTransientCooldownStatus(statusCodeFromResult(result.Error)) &&
+					if status := statusCodeFromResult(result.Error); auth.Provider == "codex" &&
+						(isTransientCooldownStatus(status) || status == http.StatusTooManyRequests) &&
 						result.RetryAfter != nil && *result.RetryAfter > 0 {
 						if state.LastError.Metadata == nil {
 							state.LastError.Metadata = make(map[string]string)

@@ -240,6 +240,7 @@ func TestFingerprintOverloadSharesBusinessCooldown(t *testing.T) {
 		{"stream", 200, false, "", 354 * time.Second},
 		{"http_nested", 503, true, "", 354 * time.Second},
 		{"http_header", 502, true, "1500", 1500 * time.Millisecond},
+		{"connection_limit", 429, true, "1250", 1250 * time.Millisecond},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
@@ -254,6 +255,10 @@ func TestFingerprintOverloadSharesBusinessCooldown(t *testing.T) {
 					w.Header().Set("Retry-After-Ms", tc.header)
 				}
 				w.WriteHeader(tc.status)
+				if tc.status == 429 {
+					_, _ = io.WriteString(w, `{"error":{"code":"websocket_connection_limit_reached"}}`)
+					return
+				}
 				_, _ = io.WriteString(w, overload)
 			}))
 			defer upstream.Close()
@@ -267,6 +272,12 @@ func TestFingerprintOverloadSharesBusinessCooldown(t *testing.T) {
 			}
 			before := time.Now()
 			_, err := s.probeFingerprint(t.Context(), a, model, "synthetic")
+			if tc.status == 429 {
+				deferred := coreauth.DiagnosticFailureWait(err, before)
+				if deferred == nil || deferred.Reason != "cooldown" || !deferred.RetryAt.Equal(before.Add(tc.delay)) {
+					t.Fatalf("wrong connection cooldown: %+v", deferred)
+				}
+			}
 			current, _ := s.coreManager.GetByID(a.ID)
 			wait := coreauth.DiagnosticAvailability(current, model, time.Now())
 			if err == nil || wait == nil || wait.Reason != "cooldown" || wait.RetryAt.Before(before.Add(tc.delay)) || wait.RetryAt.After(time.Now().Add(tc.delay)) {

@@ -97,3 +97,29 @@ func TestPinnedVerificationRespectsExplicitHTTPRetryHint(t *testing.T) {
 		t.Fatalf("verification bypassed explicit retry hint: %v", err)
 	}
 }
+
+func TestWebsocketRetryHintBlocksAllCodexDispatches(t *testing.T) {
+	ctx := WithSkipPersist(t.Context())
+	m := NewManager(nil, nil, nil)
+	exec := &verifyInferenceStubExecutor{id: "codex"}
+	m.RegisterExecutor(exec)
+	a, err := m.Register(ctx, &Auth{ID: t.Name(), Provider: "codex", Status: StatusActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const model = "gpt-6.2-sol"
+	delay := 30 * time.Second
+	before := time.Now()
+	m.MarkResult(ctx, Result{AuthID: a.ID, Provider: a.Provider, Model: model, Error: &Error{HTTPStatus: 429, Message: "websocket_connection_limit_reached"}, RetryAfter: &delay})
+	curr, _ := m.GetByID(a.ID)
+	wait := DiagnosticAvailability(curr, model, before)
+	if wait == nil || wait.RetryAt.Before(before.Add(delay)) || DiagnosticAvailability(curr, model, wait.RetryAt) != nil {
+		t.Fatalf("wrong fingerprint deadline: %+v", wait)
+	}
+	if m.codexDispatchCooldown(a, model) == nil || m.codexDispatchCooldown(a, "gpt-6.3-astra") != nil {
+		t.Error("stale dispatch bypassed retry hint or blocked sibling")
+	}
+	if _, err = m.VerifyInference(ctx, a.ID, model); err == nil || exec.streamCalls.Load() != 0 {
+		t.Fatalf("pinned verification bypassed cooldown: %v", err)
+	}
+}

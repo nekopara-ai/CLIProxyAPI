@@ -396,7 +396,7 @@ func codexQuotaErrorScope(body []byte, modelLevelCooling bool) (isUsageLimit boo
 	isUsageLimit = isCodexUsageLimitError(body)
 	isAccountQuota = isCodexAccountQuotaError(body)
 	credentialScoped = isAccountQuota || (isUsageLimit && !modelLevelCooling)
-	transientCapacity = !isUsageLimit && !isAccountQuota && isCodexTransientCapacityError(body)
+	transientCapacity = !isUsageLimit && !isAccountQuota && (isCodexTransientCapacityError(body) || isCodexWebsocketConnectionLimitError(body))
 	return isUsageLimit, isAccountQuota, credentialScoped, transientCapacity
 }
 
@@ -418,18 +418,19 @@ func newCodexStatusErrWithHeadersAndCooling(statusCode int, headers http.Header,
 	}
 	body = classifyCodexStatusError(errCode, body)
 	err := statusErr{code: errCode, msg: string(body), credentialScoped: credentialScoped, transientRateLimit: transientCapacity && errCode == http.StatusTooManyRequests}
-	// A usage_limit_reached body reset describes quota recovery and wins over
-	// the generic Retry-After header. Other 429s and recoverable transient
-	// upstream errors honour the upstream header so capacity rejections cool
-	// until their real deadline.
-	if retryAfter := parseCodexRetryAfter(errCode, body, time.Now()); retryAfter != nil {
-		err.retryAfter = retryAfter
-	} else if shouldParseCodexRetryAfterHeader(errCode) {
-		if retryAfter := parseRetryAfterHeader(headers, time.Now()); retryAfter != nil {
-			err.retryAfter = retryAfter
-		}
-	}
+	err.retryAfter = codexRetryDelay(errCode, body, headers, time.Now())
 	return err
+}
+
+// Apply the same retry precedence to HTTP, SSE and WebSocket failures.
+func codexRetryDelay(status int, body []byte, headers http.Header, now time.Time) *time.Duration {
+	if reset := parseCodexRetryAfter(status, body, now); reset != nil {
+		return reset
+	}
+	if shouldParseCodexRetryAfterHeader(status) {
+		return parseRetryAfterHeader(headers, now)
+	}
+	return nil
 }
 
 func classifyCodexStatusError(statusCode int, body []byte) []byte {

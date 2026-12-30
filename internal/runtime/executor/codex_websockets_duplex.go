@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/MoeForge/moego/json"
 	"github.com/MoeForge/moego/ojson"
@@ -1078,8 +1079,7 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 				} else if streamErr, _, ok := codexTerminalFailureErrWithCooling(payload, e.modelLevelCooling()); ok {
 					credentialErr = streamErr
 				}
-				var status interface{ StatusCode() int }
-				if errors.As(credentialErr, &status) && (status.StatusCode() == http.StatusUnauthorized || status.StatusCode() == http.StatusForbidden || status.StatusCode() == http.StatusTooManyRequests) {
+				if codexDuplexRequiresCooldown(credentialErr) {
 					// Account health is independent of which queued request failed.
 					// The conductor records the original classification without replaying
 					// this already-started stream on another credential.
@@ -1231,4 +1231,22 @@ func isCodexTerminalEventType(eventType string) bool {
 		return true
 	}
 	return false
+}
+
+// Stop admitting turns on an open socket once the upstream requires a wait.
+func codexDuplexRequiresCooldown(err error) bool {
+	var status interface{ StatusCode() int }
+	if !errors.As(err, &status) {
+		return false
+	}
+	switch status.StatusCode() {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
+		return true
+	}
+	var retry interface{ RetryAfter() *time.Duration }
+	if !errors.As(err, &retry) {
+		return false
+	}
+	delay := retry.RetryAfter()
+	return delay != nil && *delay > 0
 }
