@@ -123,3 +123,35 @@ func TestWebsocketRetryHintBlocksAllCodexDispatches(t *testing.T) {
 		t.Fatalf("pinned verification bypassed cooldown: %v", err)
 	}
 }
+
+func TestCodexCredentialQuotaGatesPinnedSibling(t *testing.T) {
+	ctx := WithSkipPersist(t.Context())
+	m := NewManager(nil, nil, nil)
+	exec := &verifyInferenceStubExecutor{id: "codex"}
+	m.RegisterExecutor(exec)
+	a, err := m.Register(ctx, &Auth{ID: t.Name(), Provider: "codex", Status: StatusActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const model = "gpt-6.2-sol"
+	const sibling = "gpt-6.3-astra"
+	delay := 135 * time.Second
+	m.MarkResult(ctx, Result{AuthID: a.ID, Provider: a.Provider, Model: model, CredentialScope: true, Error: &Error{HTTPStatus: http.StatusTooManyRequests, Message: "usage_limit_reached"}, RetryAfter: &delay})
+	current, _ := m.GetByID(a.ID)
+	wait := DiagnosticAvailability(current, sibling, time.Now())
+	if wait == nil || wait.Scope != "credential" || wait.Reason != "quota" {
+		t.Fatalf("missing sibling quota: %+v", wait)
+	}
+	if m.codexDispatchCooldown(a, sibling) == nil {
+		t.Error("stale selection bypassed credential quota")
+	}
+	if _, err = m.VerifyInference(ctx, a.ID, sibling); err == nil || exec.streamCalls.Load() != 0 {
+		t.Fatalf("sibling verification reached upstream: %v", err)
+	}
+	m.mu.Lock()
+	m.auths[a.ID].Quota.NextRecoverAt = time.Now().Add(-time.Second)
+	m.mu.Unlock()
+	if m.codexDispatchCooldown(a, sibling) != nil {
+		t.Fatal("expired quota blocked an unrelated model")
+	}
+}

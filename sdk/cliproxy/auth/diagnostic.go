@@ -120,15 +120,25 @@ const codexRetryHintKey = "codex_upstream_retry_hint"
 
 // codexDispatchCooldown rechecks the live model after selection and request
 // preparation. Pinned verification bypasses normal selection, but must also
-// respect transient upstream deadlines. Keep explicit quota recovery intact.
+// respect both upstream model deadlines and credential-wide quota resets.
 func (m *Manager) codexDispatchCooldown(a *Auth, model string) error {
 	if m == nil || a == nil || a.Provider != "codex" {
 		return nil
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	st := existingModelState(m.auths[a.ID], model)
+	current := m.auths[a.ID]
+	if current == nil {
+		return nil
+	}
 	now := time.Now()
+	// A model that has never been used has no model state. Its credential
+	// can still have a live account-wide limit from another model.
+	if q := current.Quota; q.Exceeded && q.Reason == "credential_quota" && q.NextRecoverAt.After(now) {
+		_, _, until := isAuthBlockedForModel(current, model, now)
+		return newModelCooldownError(model, a.Provider, laterTime(until, q.NextRecoverAt).Sub(now))
+	}
+	st := existingModelState(current, model)
 	if st == nil || !st.Unavailable || !st.NextRetryAfter.After(now) || st.LastError == nil {
 		return nil
 	}
