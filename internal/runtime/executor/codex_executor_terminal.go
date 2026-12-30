@@ -400,6 +400,16 @@ func codexQuotaErrorScope(body []byte, modelLevelCooling bool) (isUsageLimit boo
 	return isUsageLimit, isAccountQuota, credentialScoped, transientCapacity
 }
 
+// Direct HTTP failures can carry the same nested retry hints as SSE frames.
+// Prefer actual response headers and never reparse a normalized stream body.
+func newCodexHTTPStatusErr(status int, headers http.Header, body []byte, modelLevelCooling bool) statusErr {
+	err := newCodexStatusErrWithHeadersAndCooling(status, headers, body, modelLevelCooling)
+	if err.retryAfter == nil && shouldParseCodexRetryAfterHeader(err.code) {
+		err.retryAfter = parseRetryAfterHeader(parseCodexWebsocketErrorHeaders(body), time.Now())
+	}
+	return err
+}
+
 func newCodexStatusErrWithHeadersAndCooling(statusCode int, headers http.Header, body []byte, modelLevelCooling bool) statusErr {
 	errCode := statusCode
 	isUsageLimit, isAccountQuota, credentialScoped, transientCapacity := codexQuotaErrorScope(body, modelLevelCooling)

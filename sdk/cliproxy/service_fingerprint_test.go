@@ -225,3 +225,58 @@ func TestFingerprintResponseTextRejectsInvalidCompletion(t *testing.T) {
 		t.Fatal("oversized answer accepted")
 	}
 }
+
+func TestFingerprintOverloadSharesBusinessCooldown(t *testing.T) {
+	const model = "gpt-6.2-sol"
+	const overload = `{"error":{"type":"service_unavailable_error","code":"server_is_overloaded","message":"Our servers are currently overloaded. Please try again later.","headers":{"retry-after":"354","retry-after-ms":"354000"}},"sequence_number":3}`
+	for _, tc := range []struct {
+		name   string
+		status int
+		buffer bool
+		header string
+		delay  time.Duration
+	}{
+		{"buffered", 200, true, "", 354 * time.Second},
+		{"stream", 200, false, "", 354 * time.Second},
+		{"http_nested", 503, true, "", 354 * time.Second},
+		{"http_header", 502, true, "1500", 1500 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if tc.status == 200 {
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = fmt.Fprintf(w, "data: {\"type\":\"error\",%s\n\n", overload[1:])
+					return
+				}
+				if tc.header != "" {
+					w.Header().Set("Retry-After-Ms", tc.header)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, overload)
+			}))
+			defer upstream.Close()
+			cfg := &config.Config{}
+			cfg.Codex.StreamBootstrapBuffering = tc.buffer
+			s := &Service{cfg: cfg, coreManager: coreauth.NewManager(nil, nil, nil)}
+			s.coreManager.RegisterExecutor(runtimeexecutor.NewCodexExecutor(cfg))
+			a := &coreauth.Auth{ID: t.Name(), Provider: "codex", ProxyURL: upstream.URL, Attributes: map[string]string{"base_url": "http://fingerprint.invalid", "api_key": "synthetic"}}
+			if _, err := s.coreManager.Register(t.Context(), a); err != nil {
+				t.Fatal(err)
+			}
+			before := time.Now()
+			_, err := s.probeFingerprint(t.Context(), a, model, "synthetic")
+			current, _ := s.coreManager.GetByID(a.ID)
+			wait := coreauth.DiagnosticAvailability(current, model, time.Now())
+			if err == nil || wait == nil || wait.Reason != "cooldown" || wait.RetryAt.Before(before.Add(tc.delay)) || wait.RetryAt.After(time.Now().Add(tc.delay)) {
+				t.Fatalf("probe err=%v wait=%+v want %v", err, wait, tc.delay)
+			}
+			_, err = s.probeFingerprint(t.Context(), a, model, "synthetic")
+			var deferred *coreauth.DiagnosticUnavailable
+			if !errors.As(err, &deferred) || !deferred.RetryAt.Equal(wait.RetryAt) || calls.Load() != 1 {
+				t.Fatalf("stale probe bypassed cooldown: calls=%d err=%v", calls.Load(), err)
+			}
+		})
+	}
+}

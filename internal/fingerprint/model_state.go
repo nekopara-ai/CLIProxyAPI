@@ -202,6 +202,11 @@ func applyModelResult(s *State, p config.FingerprintPolicy, r ModelResult, stamp
 		// Count incomplete attempts for the existing retry backoff, not as verdicts.
 		ms.Failures++
 		ms.NextRunAt = now.Add(retryDelay(p, ms.Failures))
+		// A transient upstream deadline replaces local exponential backoff,
+		// including when the upstream asks for a shorter delay.
+		if r.Deferred != nil && r.Deferred.Reason == "cooldown" && r.Deferred.RetryAt.After(now) {
+			ms.NextRunAt = r.Deferred.RetryAt
+		}
 		if ms.CooldownUntil.After(ms.NextRunAt) {
 			ms.NextRunAt = ms.CooldownUntil
 		}

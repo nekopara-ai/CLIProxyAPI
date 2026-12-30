@@ -70,6 +70,11 @@ func (s *Service) probeFingerprint(ctx context.Context, a *coreauth.Auth, model,
 	// Cancellation is tied to completion or policy changes, never a wall-clock deadline.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	// The business scheduler may have recorded a cooldown during setup.
+	currentAuth, _ := s.coreManager.GetByID(a.ID)
+	if wait := coreauth.DiagnosticAvailability(currentAuth, model, time.Now()); wait != nil {
+		return "", wait
+	}
 	defer func() { s.coreManager.RecordDiagnosticFailure(ctx, a, model, probeErr) }()
 	response, err := provider.ExecuteStream(ctx, a, executor.Request{Model: model, Payload: payload}, executor.Options{SourceFormat: format, ResponseFormat: format, OriginalRequest: payload, Metadata: map[string]any{"fingerprint_probe": true}})
 	if err != nil {
