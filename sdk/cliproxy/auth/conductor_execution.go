@@ -2182,6 +2182,9 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 			var resp cliproxyexecutor.Response
 			errExec := errIntercept
 			if errExec == nil {
+				if cooldown := m.codexDispatchCooldown(auth, resultModel); cooldown != nil {
+					return cliproxyexecutor.Response{}, cooldown
+				}
 				resp, errExec = executor.Execute(execCtx, auth, execReq, execOpts)
 			}
 			if execCtx.Err() != nil && (errExec == nil || context.Cause(execCtx) == errCredentialStopped) {
@@ -2213,6 +2216,9 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 					executionSeq = m.nextExecutionSeq()
 					startRetry := time.Now()
 					attemptStart = startRetry
+					if cooldown := m.codexDispatchCooldown(auth, resultModel); cooldown != nil {
+						return cliproxyexecutor.Response{}, cooldown
+					}
 					resp, errExec = executor.Execute(execCtx, auth, execReq, execOpts)
 					if execCtx.Err() != nil && (errExec == nil || context.Cause(execCtx) == errCredentialStopped) {
 						return cliproxyexecutor.Response{}, execCtx.Err()
@@ -5319,6 +5325,9 @@ func (m *Manager) VerifyInference(ctx context.Context, id, model string) (*Auth,
 	for {
 		activeVerifyAuth.Store(auth)
 		verifyStreamStart := time.Now()
+		if cooldown := m.codexDispatchCooldown(auth, stateModel); cooldown != nil {
+			return auth, cooldown
+		}
 		streamRes, errStream := executor.ExecuteStream(verifyRefreshCtx(execCtx), auth, req, opts)
 		syncVerifyAuth()
 		if errStream != nil {
@@ -5339,6 +5348,9 @@ func (m *Manager) VerifyInference(ctx context.Context, id, model string) (*Auth,
 				for {
 					activeVerifyAuth.Store(auth)
 					verifyExecStart := time.Now()
+					if cooldown := m.codexDispatchCooldown(auth, stateModel); cooldown != nil {
+						return auth, cooldown
+					}
 					resp, errExec := executor.Execute(verifyRefreshCtx(execCtx), auth, req, opts)
 					syncVerifyAuth()
 					if errExec != nil {

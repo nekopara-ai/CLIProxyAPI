@@ -176,3 +176,49 @@ func TestKnownQuotaCapturedBetweenScheduledRuns(t *testing.T) {
 		t.Fatal("quota learned between runs was not persisted independently of the verdict")
 	}
 }
+
+type overloadFailure struct {
+	code  int
+	delay time.Duration
+}
+
+func (e overloadFailure) Error() string              { return "server_is_overloaded" }
+func (e overloadFailure) StatusCode() int            { return e.code }
+func (e overloadFailure) RetryAfter() *time.Duration { return &e.delay }
+
+func TestProbeOverloadRespectsExactDeadlineAcrossRestart(t *testing.T) {
+	for _, tc := range []overloadFailure{{502, 6 * time.Second}, {503, 354 * time.Second}, {503, 1500 * time.Millisecond}, {503, 2 * time.Hour}} {
+		t.Run(fmt.Sprintf("%d_%v", tc.code, tc.delay), func(t *testing.T) {
+			h := setup(t)
+			const model = "gpt-6-sol"
+			h.cfg.Fingerprint.Models = []string{model}
+			h.cfg.Fingerprint.QuestionRetries = ptr(2)
+			h.cycle()
+			h.now = h.m.Snapshot(h.a).ModelStates[model].NextRunAt
+			deadline := h.now.Add(tc.delay)
+			attempts := 0
+			h.m.probe = func(context.Context, *coreauth.Auth, string, string) (string, error) {
+				attempts++
+				return "", fmt.Errorf("wrapped: %w", tc)
+			}
+			h.cycle()
+			s := h.m.Snapshot(h.a)
+			ms := s.ModelStates[model]
+			if attempts != 1 || s.RequestsToday != 4 || ms.Wait == nil || ms.Wait.Reason != "cooldown" || !ms.Wait.RetryAt.Equal(deadline) || !ms.NextRunAt.Equal(deadline) || ms.Blocked || ms.Result.Status != "pending" {
+				t.Fatalf("attempts=%d budget=%d state=%+v", attempts, s.RequestsToday, ms)
+			}
+			h.m = New(h.m.cfg, h.m.auths, h.m.probe)
+			h.m.now = func() time.Time { return h.now }
+			h.now = deadline.Add(-time.Nanosecond)
+			h.cycle()
+			if attempts != 1 {
+				t.Fatal("restarted probe ignored cooldown")
+			}
+			h.now = deadline
+			h.cycle()
+			if attempts != 2 {
+				t.Fatalf("want one new attempt at deadline, got %d total", attempts)
+			}
+		})
+	}
+}

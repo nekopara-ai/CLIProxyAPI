@@ -1,7 +1,6 @@
 package fingerprint
 
 import (
-	"errors"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
@@ -81,36 +80,4 @@ func (m *Monitor) refundReservation(a *coreauth.Auth) {
 		s.RequestsToday--
 		_ = m.saveLocked()
 	}
-}
-
-func deferredError(err error, now time.Time) *coreauth.DiagnosticUnavailable {
-	var local *coreauth.DiagnosticUnavailable
-	if errors.As(err, &local) {
-		copy := *local
-		return &copy
-	}
-	var status interface{ StatusCode() int }
-	if !errors.As(err, &status) {
-		return nil
-	}
-	wait := &coreauth.DiagnosticUnavailable{Scope: "model"}
-	switch status.StatusCode() {
-	case 429:
-		wait.Reason = "quota"
-	case 401, 402, 403:
-		wait.Reason, wait.Scope = "unauthorized", "credential"
-	default:
-		return nil
-	}
-	var scoped interface{ IsCredentialScoped() bool }
-	if errors.As(err, &scoped) && scoped.IsCredentialScoped() {
-		wait.Scope = "credential"
-	}
-	var hint interface{ RetryAfter() *time.Duration }
-	if errors.As(err, &hint) {
-		if delay := hint.RetryAfter(); delay != nil && *delay > 0 {
-			wait.RetryAt = now.Add(*delay)
-		}
-	}
-	return wait
 }

@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"net/http"
 	"time"
 )
 
@@ -55,23 +56,79 @@ func DiagnosticAvailability(a *Auth, model string, now time.Time) *DiagnosticUna
 	return wait
 }
 
-// RecordDiagnosticFailure feeds newly discovered quota/auth restrictions back
-// into the normal scheduler. Successful probes never clear concurrent business
-// failures; classifier and transport failures never create quota restrictions.
+// DiagnosticFailureWait classifies probe failures for both the business
+// scheduler and the fingerprint monitor. An overload can arrive as a 502
+// stream error or as a 503 before the stream is committed.
+func DiagnosticFailureWait(err error, now time.Time) *DiagnosticUnavailable {
+	var local *DiagnosticUnavailable
+	if errors.As(err, &local) {
+		copy := *local
+		return &copy
+	}
+	var status interface{ StatusCode() int }
+	if !errors.As(err, &status) {
+		return nil
+	}
+	code := status.StatusCode()
+	delay := retryAfterFromError(err)
+	wait := &DiagnosticUnavailable{Scope: "model"}
+	switch code {
+	case http.StatusTooManyRequests:
+		wait.Reason = "quota"
+	case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden:
+		wait.Reason, wait.Scope = "unauthorized", "credential"
+	default:
+		if !isTransientCooldownStatus(code) || ((delay == nil || *delay <= 0) && code != http.StatusBadGateway && code != http.StatusServiceUnavailable) {
+			return nil
+		}
+		wait.Reason = "cooldown"
+		wait.RetryAt = recoverableFailureRetryAfterWithHint(now, delay, false)
+	}
+	if isCredentialScopedError(err) {
+		wait.Scope = "credential"
+	}
+	if delay != nil && *delay > 0 {
+		wait.RetryAt = now.Add(*delay)
+	}
+	return wait
+}
+
+// RecordDiagnosticFailure records upstream restrictions before another
+// question or business request can be admitted. Local deferrals are never
+// upstream failures and cannot extend their own deadline.
 func (m *Manager) RecordDiagnosticFailure(ctx context.Context, a *Auth, model string, err error) {
 	if m == nil || a == nil || err == nil || ctx.Err() != nil {
 		return
 	}
-	var status interface{ StatusCode() int }
-	if !errors.As(err, &status) {
+	var local *DiagnosticUnavailable
+	if errors.As(err, &local) || DiagnosticFailureWait(err, time.Now()) == nil {
 		return
 	}
-	switch status.StatusCode() {
-	case 401, 402, 403, 429:
-		m.MarkResult(ctx, Result{
-			AuthID: a.ID, Provider: a.Provider, Model: model,
-			Error: resultErrorFromError(err), RetryAfter: retryAfterFromError(err),
-			CredentialScope: isCredentialScopedError(err),
-		})
+	m.MarkResult(ctx, Result{
+		AuthID: a.ID, Provider: a.Provider, Model: model,
+		Error: resultErrorFromError(err), RetryAfter: retryAfterFromError(err),
+		CredentialScope: isCredentialScopedError(err),
+	})
+}
+
+const codexRetryHintKey = "codex_upstream_retry_hint"
+
+// codexDispatchCooldown rechecks the live model after selection and request
+// preparation. Pinned verification bypasses normal selection, but must also
+// respect transient upstream deadlines. Keep explicit quota recovery intact.
+func (m *Manager) codexDispatchCooldown(a *Auth, model string) error {
+	if m == nil || a == nil || a.Provider != "codex" {
+		return nil
 	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	st := existingModelState(m.auths[a.ID], model)
+	now := time.Now()
+	if st == nil || !st.Unavailable || !st.NextRetryAfter.After(now) || st.LastError == nil {
+		return nil
+	}
+	if st.LastError.Metadata[codexRetryHintKey] != "true" && !isTemporaryOverloadError(st.LastError) {
+		return nil
+	}
+	return newModelCooldownErrorWithCause(model, a.Provider, st.NextRetryAfter.Sub(now), cloneError(st.LastError))
 }

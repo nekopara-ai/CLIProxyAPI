@@ -3079,6 +3079,15 @@ func applyCredentialResult(ctx context.Context, auth *Auth, result Result, model
 				if result.Error != nil {
 					state.LastError = cloneError(result.Error)
 					recordAntigravityCreditsRetryHint(state.LastError, result)
+					// Keep explicit Codex deadlines distinct from the local fallback
+					// that an operator can bypass during credential recovery.
+					if auth.Provider == "codex" && isTransientCooldownStatus(statusCodeFromResult(result.Error)) &&
+						result.RetryAfter != nil && *result.RetryAfter > 0 {
+						if state.LastError.Metadata == nil {
+							state.LastError.Metadata = make(map[string]string)
+						}
+						state.LastError.Metadata[codexRetryHintKey] = "true"
+					}
 					state.StatusMessage = result.Error.Message
 					if !wasTerminalUnauthorized {
 						auth.LastError = cloneError(result.Error)

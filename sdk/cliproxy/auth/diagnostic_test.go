@@ -42,3 +42,58 @@ func TestDiagnosticAdmissionMatchesBusinessGate(t *testing.T) {
 		})
 	}
 }
+
+type diagnosticOverload struct{ delay time.Duration }
+
+func (e diagnosticOverload) Error() string              { return "server_is_overloaded" }
+func (e diagnosticOverload) StatusCode() int            { return 503 }
+func (e diagnosticOverload) RetryAfter() *time.Duration { return &e.delay }
+
+func TestDiagnosticOverloadProtectsBusinessAndPinnedVerification(t *testing.T) {
+	ctx := WithSkipPersist(t.Context())
+	m := NewManager(nil, nil, nil)
+	exec := &verifyInferenceStubExecutor{id: "codex"}
+	m.RegisterExecutor(exec)
+	const model = "gpt-6.2-sol"
+	a, err := m.Register(ctx, &Auth{ID: t.Name(), Provider: "codex", Status: StatusActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq := m.NextExecutionSeq()
+	before := time.Now()
+	m.RecordDiagnosticFailure(ctx, a, model, diagnosticOverload{354 * time.Second})
+	current, _ := m.GetByID(a.ID)
+	wait := DiagnosticAvailability(current, model+"(high)", time.Now())
+	if wait == nil || wait.Reason != "cooldown" || wait.RetryAt.Before(before.Add(354*time.Second)) || wait.RetryAt.After(time.Now().Add(354*time.Second)) {
+		t.Fatalf("wrong cooldown: %+v", wait)
+	}
+	m.RecordDiagnosticFailure(ctx, a, model, diagnosticOverload{6 * time.Second})
+	m.MarkResult(ctx, Result{AuthID: a.ID, Provider: a.Provider, Model: model, Success: true, ExecutionSeq: seq})
+	current, _ = m.GetByID(a.ID)
+	if blocked, _, until := isAuthBlockedForModel(current, model, time.Now()); !blocked || !until.Equal(wait.RetryAt) {
+		t.Fatalf("late result changed deadline: %v", until)
+	}
+	if m.codexDispatchCooldown(a, model) == nil || m.codexDispatchCooldown(a, "gpt-6.3-astra") != nil {
+		t.Fatal("stale snapshot or sibling scope")
+	}
+	if _, err = m.VerifyInference(ctx, a.ID, model); err == nil || exec.streamCalls.Load() != 0 {
+		t.Fatalf("verification bypassed cooldown: %v", err)
+	}
+}
+
+func TestPinnedVerificationRespectsExplicitHTTPRetryHint(t *testing.T) {
+	ctx := WithSkipPersist(t.Context())
+	m := NewManager(nil, nil, nil)
+	exec := &verifyInferenceStubExecutor{id: "codex"}
+	m.RegisterExecutor(exec)
+	a, err := m.Register(ctx, &Auth{ID: t.Name(), Provider: "codex", Status: StatusActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const model = "gpt-6.2-sol"
+	delay := 354 * time.Second
+	m.MarkResult(ctx, Result{AuthID: a.ID, Provider: a.Provider, Model: model, Error: &Error{HTTPStatus: 503, Message: "upstream 503"}, RetryAfter: &delay})
+	if _, err = m.VerifyInference(ctx, a.ID, model); err == nil || exec.streamCalls.Load() != 0 {
+		t.Fatalf("verification bypassed explicit retry hint: %v", err)
+	}
+}

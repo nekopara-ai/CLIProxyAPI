@@ -1251,6 +1251,12 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context, 
 		var streamResult *cliproxyexecutor.StreamResult
 		errStream := errIntercept
 		if errStream == nil {
+			if !ephemeralResult {
+				if cooldown := m.codexDispatchCooldown(auth, resultModel); cooldown != nil {
+					cancelCurrentAttempt()
+					return nil, cooldown
+				}
+			}
 			streamResult, errStream = executor.ExecuteStream(attemptCtx, auth, execReq, execOpts)
 		}
 		syncActiveAuth()
@@ -1288,6 +1294,12 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context, 
 					attemptCtx = startAttempt(execCtx)
 					startRetry := time.Now()
 					attemptStart = startRetry
+					if !ephemeralResult {
+						if cooldown := m.codexDispatchCooldown(auth, resultModel); cooldown != nil {
+							cancelCurrentAttempt()
+							return nil, cooldown
+						}
+					}
 					streamResult, errStream = executor.ExecuteStream(attemptCtx, auth, execReq, execOpts)
 					syncActiveAuth()
 					errStream = markUpstreamExecutionAttemptFromContext(attemptCtx, errStream)
@@ -1399,6 +1411,12 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context, 
 					attemptCtx = startAttempt(execCtx)
 					startRetry := time.Now()
 					attemptStart = startRetry
+					if !ephemeralResult {
+						if cooldown := m.codexDispatchCooldown(auth, resultModel); cooldown != nil {
+							cancelCurrentAttempt()
+							return nil, cooldown
+						}
+					}
 					retryStream, retryErr := executor.ExecuteStream(attemptCtx, auth, execReq, execOpts)
 					syncActiveAuth()
 					retryErr = markUpstreamExecutionAttemptFromContext(attemptCtx, retryErr)

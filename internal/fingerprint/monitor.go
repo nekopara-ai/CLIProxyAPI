@@ -639,7 +639,7 @@ func (m *Monitor) run(ctx context.Context, a *coreauth.Auth, p config.Fingerprin
 						return
 					}
 					if probeErr != nil {
-						if wait := deferredError(probeErr, m.now()); wait != nil {
+						if wait := coreauth.DiagnosticFailureWait(probeErr, m.now()); wait != nil {
 							if !wait.RetryAt.After(m.now()) {
 								wait.RetryAt = m.now().Add(retryDelay(p, 1))
 							}
