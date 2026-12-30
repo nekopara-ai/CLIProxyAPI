@@ -169,6 +169,7 @@ type Auth struct {
 	Failed  int64 `json:"-"`
 
 	manualCooldownReset bool
+	suspendedCooldowns  []CooldownStateRecord
 	// cooldownRecordedSeq is the execution sequence watermark captured when
 	// the current auth-level cooldown was recorded. Successes from executions
 	// stamped at or below it were dispatched before the cooldown existed and
@@ -587,6 +588,7 @@ func (a *Auth) Clone() *Auth {
 		return nil
 	}
 	copyAuth := *a
+	copyAuth.suspendedCooldowns = CloneCredentialCooldowns(a.suspendedCooldowns)
 	copyAuth.Quota = a.Quota.Clone()
 	if a.LastError != nil {
 		copyAuth.LastError = a.LastError.Clone()

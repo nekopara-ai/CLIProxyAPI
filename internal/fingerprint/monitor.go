@@ -365,6 +365,11 @@ func (m *Monitor) Snapshot(a *coreauth.Auth) Snapshot {
 		if disabled(a) {
 			out.Suspended = true
 			clearSchedule(out.State)
+			for _, ms := range out.ModelStates {
+				if ms != nil {
+					ms.Wait = nil
+				}
+			}
 		}
 		if out.Running {
 			out.NextRunAt = time.Time{}
@@ -417,7 +422,7 @@ func (m *Monitor) tick(ctx context.Context) {
 			needsStop := s != nil && (s.Suspended != disabled(a) || disabled(a) && (s.Running || !s.NextRunAt.IsZero()))
 			m.mu.Unlock()
 			if needsStop {
-				_ = m.ResetCooldown(a)
+				_ = m.CredentialStatusChanged(a)
 			}
 		}
 	}

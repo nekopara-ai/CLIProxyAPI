@@ -285,6 +285,7 @@ type Manager struct {
 	resultPolicy              atomic.Pointer[resultPolicyHolder]
 	executionModelGuard       atomic.Pointer[executionModelGuardHolder]
 	cooldownResetHook         atomic.Pointer[cooldownResetHookHolder]
+	credentialStatusHook      atomic.Pointer[cooldownResetHookHolder]
 	credentialOperations      map[string]map[*credentialOperation]context.CancelFunc
 	credentialStopGeneration  map[string]credentialVersion
 	mu                        sync.RWMutex
@@ -500,6 +501,26 @@ func (m *Manager) SetCooldownResetHook(hook CooldownResetHook) {
 		return
 	}
 	m.cooldownResetHook.Store(&cooldownResetHookHolder{hook: hook})
+}
+
+// SetCredentialStatusHook separates status changes from explicit quota resets.
+// Without this listener, status changes retain the original reset notification.
+func (m *Manager) SetCredentialStatusHook(hook CooldownResetHook) {
+	if m == nil {
+		return
+	}
+	if hook == nil {
+		m.credentialStatusHook.Store(nil)
+		return
+	}
+	m.credentialStatusHook.Store(&cooldownResetHookHolder{hook: hook})
+}
+
+func (m *Manager) notifyCredentialStatus(auth *Auth) error {
+	if holder := m.credentialStatusHook.Load(); holder != nil {
+		return holder.hook(auth.Clone())
+	}
+	return m.notifyCooldownReset(auth)
 }
 
 func (m *Manager) notifyCooldownReset(auth *Auth) error {

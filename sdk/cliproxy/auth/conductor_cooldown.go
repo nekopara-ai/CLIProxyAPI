@@ -778,6 +778,10 @@ func (m *Manager) restoreCooldownRecordLocked(record CooldownStateRecord, now ti
 
 func (m *Manager) restoreCooldownRecordWithOptionsLocked(record CooldownStateRecord, now time.Time, refreshedOrReplaced bool) bool {
 	auth := m.auths[strings.TrimSpace(record.AuthID)]
+	if auth != nil && (auth.Disabled || auth.Status == StatusDisabled) && !refreshedOrReplaced {
+		auth.suspendCooldown(record, now)
+		return false
+	}
 	return restoreCredentialCooldown(auth, record, now, refreshedOrReplaced, m.cooldownDisabledForAuth(auth), false)
 }
 
@@ -2022,6 +2026,15 @@ func (m *Manager) cooldownStateRecordsSnapshot() []CooldownStateRecord {
 }
 
 func (m *Manager) cooldownStateRecordsForAuthLocked(auth *Auth, now time.Time) []CooldownStateRecord {
+	if auth != nil && (auth.Disabled || auth.Status == StatusDisabled) {
+		var active []CooldownStateRecord
+		for _, r := range auth.suspendedCooldowns {
+			if upstreamCooldown(r, now) {
+				active = append(active, r)
+			}
+		}
+		return CloneCredentialCooldowns(active)
+	}
 	return CredentialCooldowns(auth, now, m.cooldownDisabledForAuth(auth))
 }
 

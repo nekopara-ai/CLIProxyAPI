@@ -362,7 +362,7 @@ func (m *Manager) registerLocked(ctx context.Context, auth *Auth, releaseMutatio
 	releaseMutation()
 	var errReset error
 	if auth.Disabled || auth.Status == StatusDisabled {
-		errReset = m.notifyCooldownReset(auth)
+		errReset = m.notifyCredentialStatus(auth)
 	}
 	if !shouldDeferAPIKeyModelAliasRebuild(ctx) {
 		m.rebuildAPIKeyModelAliasFromRuntimeConfig()
@@ -501,7 +501,7 @@ func (m *Manager) finishAuthUpdate(ctx context.Context, committed *Auth, persist
 	}
 	var errReset error
 	if resetCooldown {
-		errReset = m.notifyCooldownReset(committed)
+		errReset = m.notifyCredentialStatus(committed)
 	}
 	if !shouldDeferAPIKeyModelAliasRebuild(ctx) {
 		m.rebuildAPIKeyModelAliasFromRuntimeConfig()
@@ -1096,6 +1096,9 @@ func (m *Manager) updateInternalLockedWithOptions(ctx context.Context, base, aut
 		if reconcileOrphanedAuthUnavailable(auth, now) {
 			cooldownStateChanged = true
 		}
+	}
+	if resetCooldown || auth.Disabled || auth.Status == StatusDisabled {
+		cooldownStateChanged = m.preserveStatusCooldowns(auth, existing, time.Now()) || cooldownStateChanged
 	}
 	if existing.Generation >= auth.Generation {
 		auth.Generation = existing.Generation + 1

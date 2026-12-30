@@ -19,7 +19,7 @@ import (
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
-func TestCredentialStatusForceCheckAlreadyEnabled(t *testing.T) {
+func TestCredentialStatusPreservesQuotaAndProbeWait(t *testing.T) {
 	t.Setenv("MANAGEMENT_PASSWORD", "")
 	authDir := t.TempDir()
 	fileName := "manual-enabled.json"
@@ -50,7 +50,8 @@ func TestCredentialStatusForceCheckAlreadyEnabled(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := 0
-	manager.SetCooldownResetHook(func(a *coreauth.Auth) error { calls++; return monitor.ResetCooldown(a) })
+	manager.SetCooldownResetHook(monitor.ResetCooldown)
+	manager.SetCredentialStatusHook(func(a *coreauth.Auth) error { calls++; return monitor.CredentialStatusChanged(a) })
 	h := NewHandlerWithoutConfigFilePath(cfg, manager)
 	for _, disabled := range []bool{false, true, false, false} {
 		rec := httptest.NewRecorder()
@@ -65,8 +66,8 @@ func TestCredentialStatusForceCheckAlreadyEnabled(t *testing.T) {
 			t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 		}
 		latest, _ := manager.GetByID(fileName)
-		if latest.Disabled != disabled || latest.Quota.Exceeded || !latest.NextRetryAfter.IsZero() {
-			t.Fatalf("manual status did not clear business wait: %+v", latest)
+		if latest.Disabled != disabled || !disabled && (!latest.Quota.Exceeded || !latest.Quota.NextRecoverAt.Equal(deadline)) {
+			t.Fatalf("manual status changed business wait: %+v", latest)
 		}
 	}
 	if calls != 4 {
@@ -74,7 +75,7 @@ func TestCredentialStatusForceCheckAlreadyEnabled(t *testing.T) {
 	}
 	got := monitor.Snapshot(auth)
 	ms := got.ModelStates["gpt-6-sol"]
-	if ms.Wait != nil || ms.NextRunAt.After(time.Now()) || ms.Failures != 0 || !ms.Blocked || ms.Result.Status != "error" || got.RequestsToday != 5 || len(got.History) != 1 || got.History[0].Results[0].Deferred == nil {
-		t.Fatalf("forced enable failed to clear wait while preserving verdict and history: %+v", got)
+	if ms.Wait == nil || !ms.Wait.RetryAt.Equal(deadline) || !ms.NextRunAt.Equal(deadline) || ms.Failures != 7 || !ms.Blocked || ms.Result.Status != "error" || got.RequestsToday != 5 || len(got.History) != 1 || got.History[0].Results[0].Deferred == nil {
+		t.Fatalf("status changed wait, verdict or history: %+v", got)
 	}
 }

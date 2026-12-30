@@ -27,6 +27,7 @@ func (s *Service) startFingerprintMonitor(ctx context.Context) {
 	fingerprint.SetCurrent(s.fingerprintMonitor)
 	s.coreManager.SetExecutionModelGuard(s.fingerprintMonitor.Allowed)
 	s.coreManager.SetCooldownResetHook(s.fingerprintMonitor.ResetCooldown)
+	s.coreManager.SetCredentialStatusHook(s.fingerprintMonitor.CredentialStatusChanged)
 	s.fingerprintMonitor.Start(ctx)
 }
 func (s *Service) probeFingerprint(ctx context.Context, a *coreauth.Auth, model, prompt string) (_ string, probeErr error) {

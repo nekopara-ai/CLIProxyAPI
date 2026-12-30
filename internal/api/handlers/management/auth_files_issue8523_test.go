@@ -250,10 +250,8 @@ func TestPatchAuthFileStatusEnableNoOpDoesNotClearActiveCooldown_Issue8523(t *te
 	}
 
 	got, _ := manager.GetByID(fileName)
-	// Fork intentionally treats explicit PATCH /v8/management/credentials/status
-	// disabled=false as a manual cooldown reset (see TestCredentialStatusForceCheckAlreadyEnabled).
-	if got.Unavailable || !got.NextRetryAfter.IsZero() || got.Quota.Exceeded {
-		t.Fatalf("manual disabled=false did not clear active cooldown: unavailable=%v status=%q nextRetry=%v quota=%+v",
+	if !got.Unavailable || !got.NextRetryAfter.Equal(retryAt) || !got.Quota.Exceeded || !got.Quota.NextRecoverAt.Equal(retryAt) {
+		t.Fatalf("manual disabled=false changed active cooldown: unavailable=%v status=%q nextRetry=%v quota=%+v",
 			got.Unavailable, got.Status, got.NextRetryAfter, got.Quota)
 	}
 }
