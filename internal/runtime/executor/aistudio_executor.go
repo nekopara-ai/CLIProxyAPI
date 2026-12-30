@@ -394,7 +394,7 @@ func (e *AIStudioExecutor) consumeStream(
 	firstEvent wsrelay.StreamEvent,
 	wsStream <-chan wsrelay.StreamEvent,
 ) <-chan cliproxyexecutor.StreamChunk {
-	out := make(chan cliproxyexecutor.StreamChunk, 1)
+	out := make(chan cliproxyexecutor.StreamChunk, 2)
 	go func(first wsrelay.StreamEvent) {
 		defer close(out)
 		if cancelStream != nil {
@@ -436,14 +436,16 @@ func (e *AIStudioExecutor) consumeStream(
 		var streamErr error
 		translatedChunk := func(line []byte) cliproxyexecutor.StreamChunk {
 			chunk := cliproxyexecutor.StreamChunk{Payload: ensureColonSpacedJSON(line)}
-			if streamErr != nil {
-				if _, found := helps.TranslatedClaudeStreamErrorPayload(responseFormat, [][]byte{line}); found {
-					chunk.PayloadError = streamErr
-				}
+			if streamErr != nil && helps.IsTranslatedClaudeStreamErrorChunk(responseFormat, line) {
+				chunk.PayloadError = streamErr
+				chunk.PairedTerminalError = true
 			}
 			return chunk
 		}
 		defer func() {
+			if streamErr != nil {
+				observePendingRelayUsage()
+			}
 			_ = helps.StopTranslatedClaudeStream(ctx, &streamErr, reporter, &streamUsage, out)
 		}()
 		var param any
@@ -614,6 +616,10 @@ func (e *AIStudioExecutor) consumeStream(
 				}
 			case wsrelay.MessageTypeStreamEnd:
 				if ctx != nil && ctx.Err() != nil {
+					observePendingRelayUsage()
+					if helps.StopTranslatedClaudeStream(ctx, &streamErr, reporter, &streamUsage, out) {
+						return false
+					}
 					publishStreamFailure(ctx.Err())
 					return false
 				}
@@ -757,6 +763,9 @@ func (e *AIStudioExecutor) consumeStream(
 			}
 		}
 		_ = helps.EndApplyPatchStream(ctx, param, reporter, out, statusErr{code: http.StatusBadGateway, msg: helps.ApplyPatchUpstreamErrorMessage})
+		if streamErr != nil {
+			observePendingRelayUsage()
+		}
 		_ = helps.StopTranslatedClaudeStream(ctx, &streamErr, reporter, &streamUsage, out)
 	}(firstEvent)
 	return out
