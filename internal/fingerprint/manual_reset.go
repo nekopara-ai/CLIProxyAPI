@@ -18,6 +18,15 @@ func (s *State) resetIsNewerThan(a *coreauth.Auth) bool {
 // ResetCooldown clears scheduling restrictions, not fingerprint verdicts or
 // accounting. A blocked model must still pass a complete fresh verification.
 func (m *Monitor) ResetCooldown(a *coreauth.Auth) error {
+	return m.resetSchedule(a, false)
+}
+
+// CredentialStatusChanged cancels current work without granting quota recovery.
+func (m *Monitor) CredentialStatusChanged(a *coreauth.Auth) error {
+	return m.resetSchedule(a, true)
+}
+
+func (m *Monitor) resetSchedule(a *coreauth.Auth, preserve bool) error {
 	if m == nil || !supported(a) {
 		return nil
 	}
@@ -53,9 +62,16 @@ func (m *Monitor) ResetCooldown(a *coreauth.Auth) error {
 		if ms == nil {
 			continue
 		}
-		ms.Wait = nil
 		ms.LastMismatchAt, ms.CooldownUntil = time.Time{}, time.Time{}
-		ms.NextRunAt, ms.Failures = now, 0
+		ms.NextRunAt = now
+		if preserve && (ms.Wait != nil && ms.Wait.RetryAt.After(now) || ms.Result != nil && ms.Result.Deferred != nil && ms.Result.Status == "pending") {
+			if policyErr == nil {
+				ms.preserveRetry(p)
+			}
+			continue
+		}
+		ms.Wait = nil
+		ms.Failures = 0
 		if ms.Result != nil && ms.Result.Deferred != nil {
 			result := *ms.Result
 			result.Deferred = nil
@@ -65,7 +81,7 @@ func (m *Monitor) ResetCooldown(a *coreauth.Auth) error {
 	s.LastMismatchAt, s.CooldownUntil = time.Time{}, time.Time{}
 	s.NextRunAt, s.Failures = now, 0
 	// Results/history remain diagnostic records, including the old retry hint
-	// in history. The live result no longer advertises an active quota wait.
+	// in history. Only an explicit reset discards a live quota wait.
 	if policyErr == nil {
 		refreshSummary(s, p)
 	}
@@ -81,7 +97,7 @@ func clearSchedule(s *State) {
 	s.NextRunAt = time.Time{}
 	for _, ms := range s.ModelStates {
 		if ms != nil {
-			ms.NextRunAt, ms.Wait = time.Time{}, nil
+			ms.NextRunAt = time.Time{} // Keep the upstream restriction while suspended.
 		}
 	}
 }

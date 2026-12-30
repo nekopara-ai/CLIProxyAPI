@@ -73,6 +73,22 @@ func retryDelay(p config.FingerprintPolicy, failures int) time.Duration {
 	return time.Duration(retry) * time.Second
 }
 
+// Pending results from older versions may only contain the upstream deadline.
+// Recompute the local floor from the original failure, never from the next tick.
+func (ms *ModelState) preserveRetry(p config.FingerprintPolicy) {
+	if ms.Failures > 0 && ms.Result != nil && ms.Result.Status == "pending" && ms.Result.Deferred != nil {
+		if t := ms.LastRunAt.Add(retryDelay(p, ms.Failures)); t.After(ms.NextRunAt) {
+			ms.NextRunAt = t
+		}
+		if t := ms.Result.Deferred.RetryAt; t.After(ms.NextRunAt) {
+			ms.NextRunAt = t
+		}
+	}
+	if ms.Wait != nil && ms.Wait.RetryAt.After(ms.NextRunAt) {
+		ms.NextRunAt = ms.Wait.RetryAt
+	}
+}
+
 func syncModels(s *State, p config.FingerprintPolicy, stamp string, now time.Time) []string {
 	migrateModelStates(s)
 	if s.Suspended {
@@ -102,15 +118,10 @@ func syncModels(s *State, p config.FingerprintPolicy, stamp string, now time.Tim
 				ms.NextRunAt = until
 			}
 		}
-		if ms.Wait != nil {
-			if ms.Wait.RetryAt.After(now) {
-				if ms.NextRunAt.Before(ms.Wait.RetryAt) {
-					ms.NextRunAt = ms.Wait.RetryAt
-				}
-			} else {
-				ms.Wait = nil
-			}
+		if ms.Wait != nil && !ms.Wait.RetryAt.After(now) {
+			ms.Wait = nil
 		}
+		ms.preserveRetry(p)
 		if !ms.NextRunAt.After(now) && (!ms.Blocked || !ms.CooldownUntil.After(now)) {
 			due = append(due, model)
 		}
@@ -202,11 +213,7 @@ func applyModelResult(s *State, p config.FingerprintPolicy, r ModelResult, stamp
 		// Count incomplete attempts for the existing retry backoff, not as verdicts.
 		ms.Failures++
 		ms.NextRunAt = now.Add(retryDelay(p, ms.Failures))
-		// A transient upstream deadline replaces local exponential backoff,
-		// including when the upstream asks for a shorter delay.
-		if r.Deferred != nil && r.Deferred.Reason == "cooldown" && r.Deferred.RetryAt.After(now) {
-			ms.NextRunAt = r.Deferred.RetryAt
-		}
+		// deferModel below can extend this backoff, never shorten it.
 		if ms.CooldownUntil.After(ms.NextRunAt) {
 			ms.NextRunAt = ms.CooldownUntil
 		}

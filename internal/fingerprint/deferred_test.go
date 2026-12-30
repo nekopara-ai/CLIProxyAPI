@@ -186,7 +186,7 @@ func (e overloadFailure) Error() string              { return "server_is_overloa
 func (e overloadFailure) StatusCode() int            { return e.code }
 func (e overloadFailure) RetryAfter() *time.Duration { return &e.delay }
 
-func TestProbeOverloadRespectsExactDeadlineAcrossRestart(t *testing.T) {
+func TestProbeOverloadRespectsLaterDeadlineAcrossRestart(t *testing.T) {
 	for _, tc := range []overloadFailure{{502, 6 * time.Second}, {503, 354 * time.Second}, {503, 1500 * time.Millisecond}, {503, 2 * time.Hour}} {
 		t.Run(fmt.Sprintf("%d_%v", tc.code, tc.delay), func(t *testing.T) {
 			h := setup(t)
@@ -195,7 +195,8 @@ func TestProbeOverloadRespectsExactDeadlineAcrossRestart(t *testing.T) {
 			h.cfg.Fingerprint.QuestionRetries = ptr(2)
 			h.cycle()
 			h.now = h.m.Snapshot(h.a).ModelStates[model].NextRunAt
-			deadline := h.now.Add(tc.delay)
+			upstream := h.now.Add(tc.delay)
+			deadline := h.now.Add(max(tc.delay, 300*time.Second))
 			attempts := 0
 			h.m.probe = func(context.Context, *coreauth.Auth, string, string) (string, error) {
 				attempts++
@@ -204,7 +205,7 @@ func TestProbeOverloadRespectsExactDeadlineAcrossRestart(t *testing.T) {
 			h.cycle()
 			s := h.m.Snapshot(h.a)
 			ms := s.ModelStates[model]
-			if attempts != 1 || s.RequestsToday != 4 || ms.Wait == nil || ms.Wait.Reason != "cooldown" || !ms.Wait.RetryAt.Equal(deadline) || !ms.NextRunAt.Equal(deadline) || ms.Blocked || ms.Result.Status != "pending" {
+			if attempts != 1 || s.RequestsToday != 4 || ms.Wait == nil || ms.Wait.Reason != "cooldown" || !ms.Wait.RetryAt.Equal(upstream) || !ms.NextRunAt.Equal(deadline) || ms.Blocked || ms.Result.Status != "pending" {
 				t.Fatalf("attempts=%d budget=%d state=%+v", attempts, s.RequestsToday, ms)
 			}
 			h.m = New(h.m.cfg, h.m.auths, h.m.probe)
@@ -220,5 +221,81 @@ func TestProbeOverloadRespectsExactDeadlineAcrossRestart(t *testing.T) {
 				t.Fatalf("want one new attempt at deadline, got %d total", attempts)
 			}
 		})
+	}
+}
+
+func TestProbeBackoffSurvivesToggleAndRestart(t *testing.T) {
+	h := setup(t)
+	const model = "gpt-6-sol"
+	h.cfg.Fingerprint.Models = []string{model}
+	h.cfg.Fingerprint.RetrySeconds = ptr(300)
+	h.cfg.Fingerprint.MaxRetrySeconds = ptr(3600)
+	original := h.m.probe
+	h.cycle()
+	h.now = h.m.Snapshot(h.a).ModelStates[model].NextRunAt
+	attempts := 0
+	for i, delay := range []time.Duration{6, 900, 6, 6, 6, 4500} {
+		h.m.probe = func(context.Context, *coreauth.Auth, string, string) (string, error) {
+			attempts++
+			return "", overloadFailure{503, delay * time.Second}
+		}
+		h.cycle()
+		deadline := h.now.Add([]time.Duration{300, 900, 1200, 2400, 3600, 4500}[i] * time.Second)
+		check := func() {
+			t.Helper()
+			ms := h.m.Snapshot(h.a).ModelStates[model]
+			if ms.Failures != i+1 || attempts != i+1 || !ms.NextRunAt.Equal(deadline) {
+				t.Fatalf("failures=%d calls=%d next=%v want %v", ms.Failures, attempts, ms.NextRunAt, deadline)
+			}
+		}
+		check()
+		h.a.Disabled = true
+		h.cycle()
+		assertStopped(t, h.m.Snapshot(h.a))
+		h.m = New(h.m.cfg, h.m.auths, h.m.probe)
+		h.m.now = func() time.Time { return h.now }
+		h.a.Disabled = false
+		h.cycle()
+		check()
+		h.now = deadline.Add(-time.Nanosecond)
+		h.cycle()
+		check()
+		h.now = deadline
+	}
+	h.m.probe = original
+	h.cycle()
+	if ms := h.m.Snapshot(h.a).ModelStates[model]; ms.Failures != 0 || ms.Result.Status != "match" {
+		t.Fatal("successful probe did not reset backoff")
+	}
+}
+
+func TestLegacyProbeDeadlineHonorsLocalCap(t *testing.T) {
+	h := setup(t)
+	const model = "gpt-6-sol"
+	h.cfg.Fingerprint.Models = []string{model}
+	h.cycle()
+	s := h.m.states[h.a.ID]
+	ms := s.ModelStates[model]
+	ms.Result.Status = "pending"
+	ms.Failures = 12
+	ms.LastRunAt = h.now
+	ms.NextRunAt = h.now.Add(6 * time.Second)
+	ms.Wait = &coreauth.DiagnosticUnavailable{Reason: "cooldown", Scope: "model", RetryAt: ms.NextRunAt}
+	ms.Result.Deferred = ms.Wait
+	if err := h.m.saveLocked(); err != nil {
+		t.Fatal(err)
+	}
+	h.m = New(h.m.cfg, h.m.auths, h.m.probe)
+	h.m.now = func() time.Time { return h.now }
+	deadline := h.now.Add(time.Hour)
+	h.now = h.now.Add(7 * time.Second)
+	h.cycle()
+	if got := h.m.Snapshot(h.a).ModelStates[model]; !got.NextRunAt.Equal(deadline) || h.calls != 3 {
+		t.Fatalf("legacy deadline not extended: %+v calls=%d", got, h.calls)
+	}
+	h.now = deadline
+	h.cycle()
+	if h.calls != 6 {
+		t.Fatal("deadline moved on subsequent tick")
 	}
 }
