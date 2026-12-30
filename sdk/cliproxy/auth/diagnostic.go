@@ -74,7 +74,12 @@ func DiagnosticFailureWait(err error, now time.Time) *DiagnosticUnavailable {
 	wait := &DiagnosticUnavailable{Scope: "model"}
 	switch code {
 	case http.StatusTooManyRequests:
-		wait.Reason = "quota"
+		if isTransientRateLimitError(err) {
+			wait.Reason = "cooldown"
+			wait.RetryAt = transientRateLimitRetryAfter(now, delay, false)
+		} else {
+			wait.Reason = "quota"
+		}
 	case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden:
 		wait.Reason, wait.Scope = "unauthorized", "credential"
 	default:

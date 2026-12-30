@@ -52,6 +52,9 @@ func codexWebsocketErrorStatusWithHeaders(payload []byte, headers http.Header) i
 	if status := codexWebsocketErrorStatus(payload); status > 0 {
 		return status
 	}
+	if isCodexWebsocketConnectionLimitError(payload) {
+		return http.StatusTooManyRequests
+	}
 	if len(headers) == 0 {
 		return 0
 	}
@@ -59,9 +62,6 @@ func codexWebsocketErrorStatusWithHeaders(payload []byte, headers http.Header) i
 }
 
 func inferCodexWebsocketErrorStatus(payload []byte) int {
-	if isCodexWebsocketConnectionLimitError(payload) {
-		return http.StatusTooManyRequests
-	}
 	body, ok := codexTerminalFailureBody(payload)
 	if !ok {
 		return 0
@@ -111,18 +111,9 @@ func parseCodexWebsocketErrorWithCooling(payload []byte, modelLevelCooling bool)
 		credentialScoped:   credentialScoped,
 		transientRateLimit: transientCapacity && errCode == http.StatusTooManyRequests,
 	}
-	// Hint precedence: the quota body reset wins, then the connection-limit
-	// immediate-retry contract, then the generic Retry-After header.
-	if retryAfter := parseCodexRetryAfter(errCode, out, time.Now()); retryAfter != nil {
-		statusError.retryAfter = retryAfter
-	} else if isCodexWebsocketConnectionLimitError(payload) {
-		retryAfter := time.Duration(0)
-		statusError.retryAfter = &retryAfter
-	} else if shouldParseCodexRetryAfterHeader(errCode) {
-		if retryAfter := parseRetryAfterHeader(headers, time.Now()); retryAfter != nil {
-			statusError.retryAfter = retryAfter
-		}
-	}
+	// Missing hints must reach the scheduler as nil so it can apply the
+	// configured transient cooldown. Only the upstream may request zero.
+	statusError.retryAfter = codexRetryDelay(errCode, out, headers, time.Now())
 	return statusErrWithHeaders{
 		statusErr: statusError,
 		headers:   headers,
@@ -200,7 +191,7 @@ func isCodexWebsocketConnectionLimitError(payload []byte) bool {
 	if len(payload) == 0 {
 		return false
 	}
-	for _, path := range []string{"error.code", "error.type", "body.error.code", "body.error.type", "code", "error"} {
+	for _, path := range []string{"error.code", "error.type", "body.error.code", "body.error.type", "response.error.code", "response.error.type", "code", "error"} {
 		if strings.TrimSpace(ojson.GetBytesNoCopy(payload, path).String()) == "websocket_connection_limit_reached" {
 			return true
 		}
@@ -344,6 +335,14 @@ func recordWebsocketDialFailure(ctx context.Context, cfg *config.Config, wsReqLo
 	bodyErr := recordWebsocketUpgradeRejection(ctx, cfg, wsReqLog, resp)
 	helps.RecordAPIWebsocketError(ctx, cfg, "dial", errDial)
 	return bodyErr
+}
+
+func (e *CodexWebsocketsExecutor) websocketDialRetryError(ctx context.Context, wsReqLog helps.UpstreamRequestLog, resp *http.Response, errDial error) error {
+	body := recordWebsocketDialRetryFailure(ctx, e.cfg, wsReqLog, resp, errDial)
+	if resp != nil && resp.StatusCode >= 400 {
+		return newCodexHTTPStatusErr(resp.StatusCode, resp.Header, body, e.modelLevelCooling())
+	}
+	return errDial
 }
 
 func recordWebsocketDialRetryFailure(ctx context.Context, cfg *config.Config, wsReqLog helps.UpstreamRequestLog, resp *http.Response, errDial error) []byte {

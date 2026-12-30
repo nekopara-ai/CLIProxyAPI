@@ -22,6 +22,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
@@ -1674,8 +1675,8 @@ func TestParseCodexWebsocketErrorMarksConnectionLimitRetryable(t *testing.T) {
 	if !ok || retryable.RetryAfter() == nil {
 		t.Fatalf("expected retryable websocket connection limit error")
 	}
-	if got := *retryable.RetryAfter(); got != 0 {
-		t.Fatalf("retryAfter = %v, want connection-limit fallback 0", got)
+	if got := *retryable.RetryAfter(); got != time.Second {
+		t.Fatalf("retryAfter = %v, want upstream delay 1s", got)
 	}
 	withHeaders, ok := err.(interface{ Headers() http.Header })
 	if !ok || withHeaders.Headers().Get("retry-after") != "1" {
@@ -1715,8 +1716,8 @@ func TestParseCodexWebsocketErrorPreservesWrappedBodyAndHeaders(t *testing.T) {
 		t.Fatalf("surface error code = %s, want websocket_connection_limit_reached; payload=%s", got, err.Error())
 	}
 	retryable, ok := err.(interface{ RetryAfter() *time.Duration })
-	if !ok || retryable.RetryAfter() == nil {
-		t.Fatalf("expected body.error.code websocket connection limit to be retryable")
+	if !ok || retryable.RetryAfter() != nil {
+		t.Fatalf("missing hint must allow local cooldown fallback")
 	}
 	withHeaders, ok := err.(interface{ Headers() http.Header })
 	if !ok || withHeaders.Headers().Get("x-request-id") != "req-1" {
@@ -3677,5 +3678,53 @@ func TestNewProxyAwareWebsocketDialerInvalidProxyFailsClosed(t *testing.T) {
 	}
 	if strings.Contains(errDial.Error(), "secret-user") || strings.Contains(errDial.Error(), "secret-pass") {
 		t.Fatalf("error leaked proxy credentials: %v", errDial)
+	}
+}
+
+func TestCodexWebsocketConnectionLimitCooldown(t *testing.T) {
+	for _, tc := range []struct {
+		name, frame string
+		want        time.Duration
+	}{
+		{"millis", `{"type":"error","error":{"code":"websocket_connection_limit_reached","headers":{"retry-after-ms":"1250","retry-after":"1"}}}`, 1250 * time.Millisecond},
+		{"response", `{"type":"error","response":{"error":{"code":"websocket_connection_limit_reached","headers":{"Retry-After":9}}}}`, 9 * time.Second},
+		{"fallback_header", `{"type":"error","status":429,"error":{"code":"websocket_connection_limit_reached"},"headers":{"Retry-After-Ms":"invalid","Retry-After":"8"}}`, 8 * time.Second},
+		{"missing", `{"type":"error","error":{"code":"websocket_connection_limit_reached"}}`, -1},
+		{"malformed", `{"type":"error","status":429,"error":{"code":"websocket_connection_limit_reached","headers":{"Retry-After":"invalid"}}}`, -1},
+		{"explicit_zero", `{"type":"error","status":429,"error":{"code":"websocket_connection_limit_reached","headers":{"Retry-After":"0"}}}`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err, ok := parseCodexWebsocketError([]byte(tc.frame))
+			if !ok {
+				t.Fatal("unrecognized frame")
+			}
+			ws, ok := err.(statusErrWithHeaders)
+			if !ok || ws.StatusCode() != 429 || !ws.IsTransientRateLimit() {
+				t.Fatalf("expected transient connection limit, got %#v", err)
+			}
+			if tc.want < 0 {
+				if ws.RetryAfter() != nil {
+					t.Fatalf("invented retry hint %v", *ws.RetryAfter())
+				}
+			} else {
+				assertIssue7600RetryAfter(t, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestCodexWebsocketReconnectPreservesCooldown(t *testing.T) {
+	e := NewCodexWebsocketsExecutor(&config.Config{})
+	dialErr := websocket.ErrBadHandshake
+	for _, code := range []int{429, 503} {
+		resp := &http.Response{StatusCode: code, Header: http.Header{"Retry-After": {"131"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"message":"wait"}}`))}
+		err := e.websocketDialRetryError(t.Context(), helps.UpstreamRequestLog{}, resp, dialErr)
+		if got := statusCodeFromTestError(t, err); got != code {
+			t.Fatalf("status %d, want %d", got, code)
+		}
+		assertIssue7600RetryAfter(t, err, 131*time.Second)
+	}
+	if err := e.websocketDialRetryError(t.Context(), helps.UpstreamRequestLog{}, nil, dialErr); err != dialErr {
+		t.Fatalf("lost network error: %v", err)
 	}
 }

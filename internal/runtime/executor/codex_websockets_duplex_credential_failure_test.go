@@ -21,9 +21,13 @@ import (
 
 func TestCodexDuplexLaterCredentialFailure(t *testing.T) {
 	for _, kind := range []string{"error", "response.failed"} {
-		for _, status := range []int{401, 403, 429} {
+		for _, tc := range []struct {
+			status          int
+			connectionLimit bool
+		}{{401, false}, {403, false}, {429, false}, {429, true}, {503, false}} {
+			status := tc.status
 			for _, queued := range []bool{false, true} {
-				t.Run(fmt.Sprintf("%s/%d/queued=%t", kind, status, queued), func(t *testing.T) {
+				t.Run(fmt.Sprintf("%s/%d/connection=%t/queued=%t", kind, status, tc.connectionLimit, queued), func(t *testing.T) {
 					var attempts atomic.Int32
 					done := make(chan struct{})
 					upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -62,6 +66,12 @@ func TestCodexDuplexLaterCredentialFailure(t *testing.T) {
 							errorType = "usage_limit_reached"
 						}
 						errorBody := fmt.Sprintf(`{"type":%q,"status":%d,"message":"credential rejected","resets_in_seconds":3600}`, errorType, status)
+						if tc.connectionLimit {
+							errorBody = `{"code":"websocket_connection_limit_reached","status":429,"headers":{"retry-after-ms":"125000"}}`
+						}
+						if status == 503 {
+							errorBody = `{"type":"service_unavailable_error","code":"server_is_overloaded","status":503,"headers":{"retry-after":"125"}}`
+						}
 						if kind == "error" {
 							write(fmt.Sprintf(`{"type":"error","status":%d,"headers":{"X-Request-Id":"later-rejection"},"error":%s}`, status, errorBody))
 						} else {
@@ -134,8 +144,14 @@ func TestCodexDuplexLaterCredentialFailure(t *testing.T) {
 					if state == nil || state.LastError == nil || state.LastError.HTTPStatus != status || !state.Unavailable {
 						t.Errorf("account failure not recorded: %+v", state)
 					}
-					if status == 429 && (current.Quota.Reason != "credential_quota" || current.Quota.NextRecoverAt.Before(before.Add(time.Hour))) {
+					if status == 429 && !tc.connectionLimit && (current.Quota.Reason != "credential_quota" || current.Quota.NextRecoverAt.Before(before.Add(time.Hour))) {
 						t.Errorf("quota scope or retry delay lost: %+v", current.Quota)
+					}
+					if status == 503 || tc.connectionLimit {
+						wait := auth.DiagnosticAvailability(current, model, time.Now())
+						if wait == nil || wait.Reason != "cooldown" || wait.RetryAt.Before(before.Add(125*time.Second)) || wait.RetryAt.After(time.Now().Add(125*time.Second)) {
+							t.Errorf("late retry hint lost: %+v", wait)
+						}
 					}
 					healthy, _ := manager.GetByID(good.ID)
 					if healthy.Unavailable || healthy.LastError != nil {

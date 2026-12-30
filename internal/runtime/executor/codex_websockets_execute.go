@@ -377,7 +377,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 					return resp, errSendRetry
 				}
 			} else {
-				_ = recordWebsocketDialRetryFailure(ctx, e.cfg, wsReqLog, respHSRetry, errDialRetry)
+				errDialRetry = e.websocketDialRetryError(ctx, wsReqLog, respHSRetry, errDialRetry)
 				return resp, errDialRetry
 			}
 		} else {

@@ -276,13 +276,13 @@ func TestIssue7600HintPrecedencePreservedWithNestedHeaders(t *testing.T) {
 		assertIssue7600RetryAfter(t, errWS, time.Hour)
 	})
 
-	t.Run("websocket_connection_limit_reached wins over nested error.headers", func(t *testing.T) {
+	t.Run("websocket_connection_limit_reached honors nested error.headers", func(t *testing.T) {
 		payload := `{"type":"error","status":429,"error":{"code":"websocket_connection_limit_reached","message":"too many","headers":{"retry-after":"30"}}}`
 		errWS, ok := parseCodexWebsocketErrorWithCooling([]byte(payload), false)
 		if !ok {
 			t.Fatal("parseCodexWebsocketErrorWithCooling returned ok=false")
 		}
-		assertIssue7600RetryAfter(t, errWS, 0)
+		assertIssue7600RetryAfter(t, errWS, 30*time.Second)
 	})
 }
 
@@ -294,6 +294,15 @@ func TestIssue7600CodexWebsocketsExecuteStreamPreservesOverloadRetryAfter(t *tes
 		wantCode  int
 	}{
 		{
+			name:     "connection_limit_unbuffered",
+			payload:  `{"type":"error","status":429,"error":{"code":"websocket_connection_limit_reached","headers":{"retry-after-ms":326000}}}`,
+			wantCode: http.StatusTooManyRequests,
+		}, {
+			name:      "connection_limit_buffered",
+			buffering: true,
+			payload:   `{"type":"error","body":{"error":{"code":"websocket_connection_limit_reached","headers":{"Retry-After":"326"}}}}`,
+			wantCode:  http.StatusTooManyRequests,
+		}, {
 			name:      "unbuffered",
 			buffering: false,
 			payload:   issue7600CapturedOverload326,
