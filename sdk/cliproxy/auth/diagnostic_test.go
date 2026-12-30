@@ -80,3 +80,20 @@ func TestDiagnosticOverloadProtectsBusinessAndPinnedVerification(t *testing.T) {
 		t.Fatalf("verification bypassed cooldown: %v", err)
 	}
 }
+
+func TestPinnedVerificationRespectsExplicitHTTPRetryHint(t *testing.T) {
+	ctx := WithSkipPersist(t.Context())
+	m := NewManager(nil, nil, nil)
+	exec := &verifyInferenceStubExecutor{id: "codex"}
+	m.RegisterExecutor(exec)
+	a, err := m.Register(ctx, &Auth{ID: t.Name(), Provider: "codex", Status: StatusActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const model = "gpt-6.2-sol"
+	delay := 354 * time.Second
+	m.MarkResult(ctx, Result{AuthID: a.ID, Provider: a.Provider, Model: model, Error: &Error{HTTPStatus: 503, Message: "upstream 503"}, RetryAfter: &delay})
+	if _, err = m.VerifyInference(ctx, a.ID, model); err == nil || exec.streamCalls.Load() != 0 {
+		t.Fatalf("verification bypassed explicit retry hint: %v", err)
+	}
+}

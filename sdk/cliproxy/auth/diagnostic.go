@@ -111,6 +111,8 @@ func (m *Manager) RecordDiagnosticFailure(ctx context.Context, a *Auth, model st
 	})
 }
 
+const codexRetryHintKey = "codex_upstream_retry_hint"
+
 // codexDispatchCooldown rechecks the live model after selection and request
 // preparation. Pinned verification bypasses normal selection, but must also
 // respect transient upstream deadlines. Keep explicit quota recovery intact.
@@ -125,7 +127,7 @@ func (m *Manager) codexDispatchCooldown(a *Auth, model string) error {
 	if st == nil || !st.Unavailable || !st.NextRetryAfter.After(now) || st.LastError == nil {
 		return nil
 	}
-	if !isTransientCooldownStatus(statusCodeFromResult(st.LastError)) && !isTransientRateLimitResultError(st.LastError) {
+	if st.LastError.Metadata[codexRetryHintKey] != "true" && !isTemporaryOverloadError(st.LastError) {
 		return nil
 	}
 	return newModelCooldownErrorWithCause(model, a.Provider, st.NextRetryAfter.Sub(now), cloneError(st.LastError))
