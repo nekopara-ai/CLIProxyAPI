@@ -1226,14 +1226,19 @@ func TestRefreshPluginModels_StaticExecutorWithRealAuthsReplacesAndClearsAuthMod
 	// up the real credential's stale model.
 	staticPlugin.setModels(nil, nil)
 	cancelClearCtx, cancelClear := context.WithCancel(t.Context())
+	clearReturned := make(chan struct{})
 	svc.pluginModelRefreshMu.Lock()
 	svc.pluginModelRefreshAfterStaticHook = func(id string) {
 		if id == pluginID {
 			cancelClear()
+			// The shared refresh is canceled when its last waiter leaves.
+			// Hold the worker here until the caller has propagated cancellation.
+			<-clearReturned
 		}
 	}
 	svc.pluginModelRefreshMu.Unlock()
 	_, errClearCanceled := svc.RefreshPluginModels(cancelClearCtx, pluginID)
+	close(clearReturned)
 	svc.pluginModelRefreshMu.Lock()
 	svc.pluginModelRefreshAfterStaticHook = nil
 	svc.pluginModelRefreshMu.Unlock()
