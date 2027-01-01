@@ -25,7 +25,8 @@ func (s *Server) registerManagementRoutes() {
 
 	s.registerManagementV8Routes()
 
-	// Only plugin operations remain on the original management prefix.
+	// The fork binary still serves CPAMP 1.14. Other consumers keep the
+	// upstream v8-only API and its reserved paths for retired handlers.
 	mgmt := s.engine.Group("/v0/management", s.managementAvailabilityMiddleware(), s.mgmt.Middleware())
 	{
 		mgmt.GET("/plugins", s.mgmt.ListPlugins)
@@ -40,6 +41,9 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.POST("/plugins/:id/quota", s.mgmt.FetchPluginQuota)
 		mgmt.DELETE("/plugins/:id/quota", s.mgmt.ResetPluginQuota)
 		mgmt.POST("/plugins/:id/quota/reset", s.mgmt.ResetPluginQuota)
+	}
+	if s.legacyManagerRoutes {
+		s.registerLegacyManagerRoutes(mgmt)
 	}
 	if s.pluginHost != nil {
 		s.pluginHost.UpdateReservedManagementRoutes(s.reservedManagementRouteKeys())

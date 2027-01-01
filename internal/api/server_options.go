@@ -32,6 +32,7 @@ type serverOptionConfig struct {
 	pluginModelRefreshHook         managementHandlers.PluginModelRefreshFunc
 	enabledPluginsModelRefreshHook managementHandlers.EnabledPluginsModelRefreshFunc
 	exampleAPIKeySafeMode          bool
+	legacyManagerRoutes            bool
 }
 
 // ServerOption customises HTTP server construction.

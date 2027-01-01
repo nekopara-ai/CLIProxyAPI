@@ -104,6 +104,7 @@ type Server struct {
 
 	// managementRoutesRegistered tracks whether the management routes have been attached to the engine.
 	managementRoutesRegistered atomic.Bool
+	legacyManagerRoutes        bool
 	// managementRoutesEnabled controls whether management endpoints serve real handlers.
 	managementRoutesEnabled atomic.Bool
 
@@ -181,6 +182,7 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 		wsRoutes:                     make(map[string]struct{}),
 		pluginHost:                   optionState.pluginHost,
 		exampleAPIKeySafeModeEnabled: optionState.exampleAPIKeySafeMode,
+		legacyManagerRoutes:          optionState.legacyManagerRoutes,
 	}
 
 	// Resolve the interceptor host once so startup and reload share the same
