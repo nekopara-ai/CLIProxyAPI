@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -10,6 +11,9 @@ import (
 func TestLegacyManagerCompatibility(t *testing.T) {
 	t.Setenv("MANAGEMENT_PASSWORD", "test-management-key")
 	s := newTestServerWithOptions(t, WithLegacyManagerRoutes())
+	if err := os.WriteFile(s.configFilePath, []byte("port: 8317\napi-keys: [test-key]\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	registered := make(map[string]bool)
 	for _, route := range s.engine.Routes() {
 		registered[route.Method+" "+route.Path] = true
