@@ -1269,12 +1269,11 @@ requestLoop:
 		}
 
 		reqDoc := ojson.NewDoc(requestJSON)
-		toolsChanged := h.prepareCodexMultiAgentV2ToolsDoc(c, reqDoc)
 		orphanChanged := h.prepareCodexOrphanDelegationDoc(c, reqDoc)
 		if isPrewarm {
 			_ = reqDoc.Delete("generate")
 		}
-		if len(requestJSON) > 0 && (toolsChanged || orphanChanged || isPrewarm) {
+		if len(requestJSON) > 0 && (orphanChanged || isPrewarm) {
 			requestJSON = reqDoc.Bytes()
 		}
 		if canonicalTurnComplete {
@@ -1371,6 +1370,7 @@ requestLoop:
 			deliveryCtx, finishDelivery := usage.WithStreamDelivery(turnExecutionParent)
 			var cancelExecution handlers.APIHandlerCancelFunc
 			cliCtx, cancelExecution = h.GetContextWithCancel(h, c, deliveryCtx)
+			cliCtx = h.withCodexToolPreparation(cliCtx)
 			cliCancel := func(params ...interface{}) {
 				var deliveryErr error
 				if len(params) > 0 {
